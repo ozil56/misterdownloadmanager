@@ -722,6 +722,10 @@
 #. Options → Network adapter: the first choice: no adapter is chosen, the system picks one for each connection
 #, machine
 	Any (the system chooses)	任何 (系統選擇)
+#. LAN cooperation
+	Approve	允許
+#. LAN cooperation
+	Approved	已允許
 #. text in the Scheduler window
 #, machine
 	April	四月
@@ -835,6 +839,10 @@
 #. text in the Options window
 #, machine
 	Automatically start downloading the following file types:	自動開始下載以下檔案類型:
+#. LAN cooperation
+	Available	閒置
+#. LAN cooperation
+	Awaiting approval	待審核
 #. text in countries.rs
 #. a country's name (where a download's server is)
 #, machine
@@ -970,6 +978,8 @@
 #. a country's name (where a download's server is)
 #, machine
 	Burundi	蒲隆地
+#. LAN cooperation
+	Busy	忙碌
 #. text in the Link grabber window
 #. Link grabber, a link's status: the server asked to try later (429, 503)
 #, machine
@@ -1078,6 +1088,8 @@
 #. {category} = a category name such as "Music" (keep the braces as they are)
 #, machine
 	Change folder for "{category}" category on last selected	變更「{category}」類別的資料夾 (依上次選取)
+#. LAN cooperation
+	Changes take effect immediately. Approve each computer on both ends after comparing its fingerprint.	設定立即生效。請先核對兩台電腦顯示的指紋，再於兩端分別允許對方協作。
 #. text in the Link grabber window
 #. Link grabber button (IDM's): tick every link
 #, machine
@@ -1545,6 +1557,12 @@
 #. the DHT (finding peers without trackers) is turned off in Torrent settings
 #, machine
 	DHT off	DHT 已關閉
+#. LAN cooperation
+	Disable	停用
+#. LAN cooperation
+	Disabled	已停用
+#. LAN cooperation
+	Discover and help other MDM computers	探索其他 MDM 並參與區域網路協同下載
 #. text in errors.rs
 #. {error} = an error message (keep the braces as they are)
 #, machine
@@ -2513,6 +2531,10 @@
 #. the trailing ... means it opens a window: keep it
 #, machine
 	Helpers...	輔助程式...
+#. LAN cooperation
+	Helping is paused while local downloads or network limits are active.	本機正在下載，或網路設定限制了協作，已暫停接單。
+#. LAN cooperation
+	Helping {peer} download a file.	本機正在協助下載（發起端 · 來源網站）：{peer}
 #. text in the queues
 #. what the computer does when the queue is done (verb: hibernate it)
 #, machine
@@ -2898,6 +2920,8 @@
 #. a country's name (where a download's server is)
 #, machine
 	Kyrgyzstan	吉爾吉斯斯坦
+#. LAN cooperation
+	LAN cooperation	區域網路協同下載
 #. text in langpick.rs; text in setup.rs
 #. window title (the interface language)
 #, machine
@@ -3077,6 +3101,8 @@
 #. the trailing ... means it is still going on: keep it
 #, machine
 	Looking for a JavaScript runtime on this computer...	正在此電腦上尋找 JavaScript 執行階段...
+#. LAN cooperation
+	Looking for computers on the local network…	正在尋找區域網路內已開啟協作的電腦…
 #. text in the Add torrent window
 #. while a magnet link's file list is fetched, before any peer is found
 #. the trailing ... means it is still going on: keep it
@@ -5950,6 +5976,8 @@
 #. Options → Remote → Listen on: only programs on this computer can connect (127.0.0.1)
 #, machine
 	This computer only (127.0.0.1)	僅限此電腦 (127.0.0.1)
+#. LAN cooperation
+	This computer's fingerprint	本機憑證指紋
 #. text in extension.rs
 #. a check of Test browser integration: MDM was started from inside a zip (or from the temporary folder), which is deleted after it quits, so it can't be connected to the browsers
 #, machine

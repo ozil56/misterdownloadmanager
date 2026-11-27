@@ -63,6 +63,7 @@ impl PanelSize {
 
 /// A small entry dialog opened from a page.
 enum Sub {
+    Lan,
     /// Sites Logins → New / Edit: (row being edited, site/path, user, password).
     Login(Option<usize>, String, String, String),
     /// Connection → New / Edit exception: (row, server, number).
@@ -356,6 +357,7 @@ pub struct OptionsDialog {
     /// Remote (#141): the running remote control (its state, paired devices, pairing), the
     /// port as typed, and the paired devices list's scroll and selection.
     remote: Option<mdm_remote::Remote>,
+    lan: Option<mdm_lan::Lan>,
     port: String,
     /// Archives → Test archives ... up to {gb} GB (#1661): the number as typed.
     test_gb: String,
@@ -406,6 +408,15 @@ impl OptionsDialog {
     pub fn with_remote(mut self, remote: Option<mdm_remote::Remote>) -> Self {
         self.remote = remote;
         self
+    }
+
+    pub fn with_lan(mut self, lan: Option<mdm_lan::Lan>) -> Self {
+        self.lan = lan;
+        self
+    }
+
+    pub fn lan_config(&self) -> &mdm_lan::Config {
+        &self.s.lan
     }
 
     /// With Remote → Pair a device... open (`/show options:pair`).
@@ -513,6 +524,7 @@ impl OptionsDialog {
             adapters: None,
             proxy_test: None,
             remote: None,
+            lan: None,
             port: settings.remote_port.to_string(),
             test_gb: settings.test_archives_gb.to_string(),
             folder_depth: settings.grabber_depth.to_string(),
@@ -3820,6 +3832,18 @@ impl OptionsDialog {
         if pair && on {
             self.pair();
         }
+        if self.lan.is_some()
+            && winui::button_light(
+                ui,
+                r(o, 252.0, 398.0, 152.0, 21.0),
+                "LAN cooperation",
+                ButtonKind::Normal,
+                false,
+            )
+            .clicked()
+        {
+            self.sub = Some(Sub::Lan);
+        }
         // Unpaired at once (not on OK): a lost phone is refused from its next request on.
         if remove
             && let (Some(i), Some(r)) = (sel, &self.remote)
@@ -3842,6 +3866,114 @@ impl OptionsDialog {
             o.y + 474.0,
             13.0,
         );
+    }
+
+    fn lan_window(&mut self, ctx: &egui::Context) -> bool {
+        let Some(lan) = &self.lan else {
+            return false;
+        };
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        let status = lan.snapshot();
+        let out = window(
+            ctx,
+            "opt-lan",
+            "LAN cooperation",
+            [510.0, 420.0],
+            false,
+            LIGHT_BG(),
+            |ui, o| {
+                let mut ui_body = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(r(o, 12.0, 12.0, 486.0, 362.0))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                ui_body.checkbox(
+                    &mut self.s.lan.enabled,
+                    crate::i18n::t("Discover and help other MDM computers"),
+                );
+                ui_body.label(crate::i18n::t("Changes take effect immediately. Approve each computer on both ends after comparing its fingerprint."));
+                if self.s.lan.enabled {
+                    if !status.fingerprint.is_empty() {
+                        ui_body.label(crate::i18n::t("This computer's fingerprint"));
+                        ui_body.monospace(&status.fingerprint);
+                    }
+                    if let Some(peer) = &status.helping {
+                        ui_body.label(crate::i18n::fmt(
+                            crate::i18n::t("Helping {peer} download a file."),
+                            &[("peer", peer)],
+                        ));
+                    } else if status.local_busy {
+                        ui_body.label(crate::i18n::t(
+                            "Helping is paused while local downloads or network limits are active.",
+                        ));
+                    }
+                    if !status.error.is_empty() {
+                        ui_body.label(&status.error);
+                    }
+                    if status.rows.is_empty() && status.error.is_empty() {
+                        ui_body.label(crate::i18n::t(
+                            "Looking for computers on the local network…",
+                        ));
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(ui_body.available_height())
+                        .show(&mut ui_body, |ui| {
+                            let mut subnet = None;
+                            for row in &status.rows {
+                                if subnet != Some((row.network, row.prefix)) {
+                                    subnet = Some((row.network, row.prefix));
+                                    ui.separator();
+                                    ui.strong(format!("{}/{}", row.network, row.prefix));
+                                }
+                                let decision = self.s.lan.peers.get(&row.id).copied();
+                                ui.push_id((&row.id, row.address), |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(format!("{}  {}", row.name, row.address));
+                                        ui.label(if row.busy {
+                                            crate::i18n::t("Busy")
+                                        } else {
+                                            crate::i18n::t("Available")
+                                        });
+                                    });
+                                    ui.monospace(&row.id);
+                                    ui.horizontal(|ui| {
+                                        ui.label(match decision {
+                                            Some(true) => crate::i18n::t("Approved"),
+                                            Some(false) => crate::i18n::t("Disabled"),
+                                            None => crate::i18n::t("Awaiting approval"),
+                                        });
+                                        if decision != Some(true)
+                                            && ui.button(crate::i18n::t("Approve")).clicked()
+                                        {
+                                            self.s.lan.peers.insert(row.id.clone(), true);
+                                        }
+                                        if decision != Some(false)
+                                            && ui.button(crate::i18n::t("Disable")).clicked()
+                                        {
+                                            self.s.lan.peers.insert(row.id.clone(), false);
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                }
+                if winui::button_light(
+                    ui,
+                    r(o, 424.0, 385.0, 73.0, 22.0),
+                    "Close",
+                    ButtonKind::Default,
+                    false,
+                )
+                .clicked()
+                    || winui::escape_pressed(ui)
+                {
+                    Outcome::Closed
+                } else {
+                    Outcome::<()>::Open
+                }
+            },
+        );
+        matches!(out, Outcome::Open)
     }
 
     /// Remote → Pair a device...: the address (and a QR code of it), the code, and the device
@@ -4295,6 +4427,11 @@ impl OptionsDialog {
     fn sub_dialog(&mut self, ctx: &egui::Context) {
         let Some(sub) = self.sub.take() else { return };
         match sub {
+            Sub::Lan => {
+                if self.lan_window(ctx) {
+                    self.sub = Some(Sub::Lan);
+                }
+            }
             Sub::Pair => {
                 if self.pair_window(ctx) {
                     self.sub = Some(Sub::Pair);

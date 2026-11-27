@@ -1,0 +1,391 @@
+use super::*;
+use tokio::net::TcpListener;
+
+fn identity() -> Arc<Identity> {
+    Arc::new(Identity::load(tempfile::tempdir().unwrap().path()).unwrap())
+}
+
+pub(super) fn session(identity: Arc<Identity>, peers: &[Arc<Identity>]) -> Session {
+    let mut book = Book {
+        identity: Some(identity),
+        ..Default::default()
+    };
+    for peer in peers {
+        let id = fingerprint(&peer.cert);
+        book.decisions.insert(id.clone(), true);
+        book.peers.insert(
+            id,
+            Peer {
+                name: "helper".into(),
+                cert: peer.cert.clone(),
+                routes: vec![Endpoint {
+                    local: Ipv4Addr::LOCALHOST,
+                    socket: SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT),
+                    network: Ipv4Addr::LOCALHOST,
+                    prefix: 8,
+                    seen: Instant::now(),
+                    busy: false,
+                }],
+                slot: Arc::new(Semaphore::new(1)),
+                cancel: CancellationToken::new(),
+                retry: None,
+            },
+        );
+    }
+    Session {
+        direct: |_| true,
+        rate: Arc::new(mdm_engine::limiter::Limiter::new(None)),
+        book: Mutex::new(book),
+        cancel: CancellationToken::new(),
+        connections: Arc::new(Semaphore::new(4)),
+        wake: Arc::new(|| {}),
+    }
+}
+
+fn job(start: u64, end: u64) -> Job {
+    Job {
+        url: Url::parse("http://files.example.org/archive").unwrap(),
+        start,
+        end,
+        total: 8,
+        etag: "\"v1\"".into(),
+    }
+}
+
+async fn origin(reply: Vec<u8>, expected: &str) -> std::net::SocketAddr {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let expected = expected.to_owned();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(&mut stream);
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).await.unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            headers.push_str(&line.to_ascii_lowercase());
+        }
+        assert!(headers.contains(&format!("range: bytes={expected}\r\n")));
+        assert!(headers.contains("if-range: \"v1\"\r\n"));
+        stream.write_all(&reply).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    addr
+}
+
+async fn transfer(
+    helper: &Session,
+    id: &Identity,
+    lease: &mut Lease,
+    coordinator: &Identity,
+    job: &Job,
+    data: &[u8],
+) -> Vec<u8> {
+    let range = format!("{}-{}", job.start, job.end - 1);
+    let mut reply = format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}/8\r\nETag: \"v1\"\r\nContent-Length: {}\r\n\r\n",data.len()).into_bytes();
+    reply.extend_from_slice(data);
+    let origin = origin(reply, &range).await;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    lease
+        .route
+        .socket
+        .set_port(listener.local_addr().unwrap().port());
+    let server = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        serve(
+            helper,
+            id,
+            stream,
+            helper.approved_at(Ipv4Addr::LOCALHOST),
+            |job, limit| async move { protocol::download_at(&job, &[origin], &limit).await },
+        )
+        .await
+    };
+    let (result, data) = tokio::join!(server, fetch_peer(coordinator, lease, job));
+    result.unwrap();
+    data.unwrap()
+}
+
+#[tokio::test]
+async fn two_tls_helpers_fetch_disjoint_http_ranges_and_can_reverse_roles() {
+    let (a, b, c) = (identity(), identity(), identity());
+    let sa = session(a.clone(), &[b.clone(), c.clone()]);
+    let sb = session(b.clone(), std::slice::from_ref(&a));
+    let sc = session(c.clone(), std::slice::from_ref(&a));
+    let (_, first) = sa.reserve().unwrap();
+    let (_, second) = sa.reserve().unwrap();
+    assert!(sa.reserve().is_none());
+    let (mut lb, mut lc) = if first.id == fingerprint(&b.cert) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let (left, right) = (job(0, 4), job(4, 8));
+    let (one, two) = tokio::join!(
+        transfer(&sb, &b, &mut lb, &a, &left, b"abcd"),
+        transfer(&sc, &c, &mut lc, &a, &right, b"efgh")
+    );
+    assert_eq!([one, two].concat(), b"abcdefgh");
+    assert!(sb.book.lock().unwrap().notice.is_some());
+    assert!(sc.book.lock().unwrap().notice.is_some());
+    drop((lb, lc));
+    let (_, mut reverse) = sb.reserve().unwrap();
+    assert_eq!(
+        transfer(&sa, &a, &mut reverse, &b, &left, b"abcd").await,
+        b"abcd"
+    );
+}
+
+#[test]
+fn racing_coordinators_local_work_and_revocation() {
+    let (a, b, c) = (identity(), identity(), identity());
+    let helper = session(b, &[a.clone(), c.clone()]);
+    let (a, c) = (fingerprint(&a.cert), fingerprint(&c.cert));
+    let barrier = std::sync::Barrier::new(2);
+    let compete = |id: &str| {
+        barrier.wait();
+        let slot = helper.admit(id, "origin.example");
+        barrier.wait();
+        usize::from(slot.is_some())
+    };
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| compete(&c));
+        assert_eq!(compete(&a) + second.join().unwrap(), 1);
+    });
+    let active = helper.admit(&a, "origin.example").unwrap();
+    assert!(helper.admit(&c, "origin.example").is_none());
+    helper.book.lock().unwrap().set_busy(true);
+    assert!(active.stop.is_cancelled());
+    drop(active);
+    assert!(helper.admit(&c, "origin.example").is_none());
+    helper.book.lock().unwrap().set_busy(false);
+    assert!(helper.admit(&c, "origin.example").is_some());
+    helper
+        .book
+        .lock()
+        .unwrap()
+        .decisions
+        .insert(a.clone(), false);
+    assert!(helper.admit(&a, "origin.example").is_none());
+}
+
+#[tokio::test]
+async fn aborting_a_live_request_releases_the_helper() {
+    let (a, b) = (identity(), identity());
+    let helper = session(b.clone(), std::slice::from_ref(&a));
+    let coordinator = session(a.clone(), std::slice::from_ref(&b));
+    let (_, mut lease) = coordinator.reserve().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    lease
+        .route
+        .socket
+        .set_port(listener.local_addr().unwrap().port());
+    let (admitted, ready) = tokio::sync::oneshot::channel();
+    let notified = Mutex::new(Some(admitted));
+    let client = tokio::spawn(async move { fetch_peer(&a, &lease, &job(0, 4)).await });
+    let server = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        serve(
+            &helper,
+            &b,
+            stream,
+            helper.approved_at(Ipv4Addr::LOCALHOST),
+            |_, _| async {
+                notified.lock().unwrap().take().unwrap().send(()).unwrap();
+                std::future::pending().await
+            },
+        )
+        .await
+    };
+    let cancel = async {
+        ready.await.unwrap();
+        client.abort();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(server, cancel)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert!(helper.book.lock().unwrap().incoming.is_none());
+}
+
+#[tokio::test]
+async fn a_different_certificate_at_an_approved_address_is_rejected() {
+    let (a, b, other) = (identity(), identity(), identity());
+    let helper = session(other.clone(), std::slice::from_ref(&a));
+    let coordinator = session(a.clone(), std::slice::from_ref(&b));
+    let (_, mut lease) = coordinator.reserve().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    lease
+        .route
+        .socket
+        .set_port(listener.local_addr().unwrap().port());
+    let (rejected, reply) = tokio::join!(
+        async {
+            let (stream, _) = listener.accept().await.unwrap();
+            serve(
+                &helper,
+                &other,
+                stream,
+                helper.approved_at(Ipv4Addr::LOCALHOST),
+                |_, _| async { panic!("untrusted peer") },
+            )
+            .await
+        },
+        async { fetch_peer(&a, &lease, &job(0, 4)).await }
+    );
+    assert!(rejected.is_err() && reply.is_err());
+    assert!(helper.book.lock().unwrap().notice.is_none());
+}
+
+#[tokio::test]
+async fn a_helper_refuses_changed_misplaced_or_truncated_bytes() {
+    for (status, etag, range, data) in [
+        ("200 OK", "v1", "0-3/8", "abcd"),
+        ("206 Partial Content", "v2", "0-3/8", "abcd"),
+        ("206 Partial Content", "v1", "4-7/8", "abcd"),
+        ("206 Partial Content", "v1", "0-3/9", "abcd"),
+        ("206 Partial Content", "v1", "0-3/8", "abc"),
+        ("206 Partial Content", "v1", "0-3/8", "abcde"),
+    ] {
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Range: bytes {range}\r\nETag: \"{etag}\"\r\nConnection: close\r\n\r\n{data}"
+        );
+        let addr = origin(reply.into_bytes(), "0-3").await;
+        assert!(
+            protocol::download_at(
+                &job(0, 4),
+                &[addr],
+                &mdm_engine::limiter::Limiter::new(None)
+            )
+            .await
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn private_links_and_unbounded_jobs_stay_local() {
+    for url in [
+        "http://127.0.0.1/f",
+        "http://192.168.1.2/f",
+        "http://[::1]/f",
+        "http://169.254.169.254/f",
+        "https://user:pass@host.example/f",
+        "https://host.example/f?signature=secret",
+        "http://host.example:8080/f",
+    ] {
+        assert!(!shareable(&Url::parse(url).unwrap()));
+    }
+    assert!(job(2, 1).len().is_err());
+    let mut j = job(0, 8);
+    j.total = PIECE + 1;
+    j.end = j.total;
+    assert!(j.len().is_err());
+    j.end = 4;
+    j.etag = "W/\"weak\"".into();
+    assert!(j.len().is_err());
+}
+
+// Run a desktop download through the real coordinator and two real TLS helper listeners.
+// Only discovery and the public origin's address are supplied by the loopback fixture.
+#[tokio::test]
+async fn engine_assembles_a_file_from_two_tls_helpers() {
+    use mdm_engine::{Destination, Download, Options, Request};
+    use mdm_labserver::{Config as LabConfig, Faults, LabServer, content};
+
+    #[derive(Debug)]
+    struct FixtureOrigin(Lan, std::sync::atomic::AtomicUsize);
+    impl RangeSource for FixtureOrigin {
+        fn range<'a>(
+            &'a self,
+            url: &'a Url,
+            start: u64,
+            end: u64,
+            total: u64,
+            etag: &'a str,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>> {
+            Box::pin(async move {
+                let mut public = Url::parse("http://files.example.org/").unwrap();
+                public.set_path(url.path());
+                let data = self.0.fetch(&public, start, end, total, etag).await?;
+                self.1
+                    .fetch_add(data.len(), std::sync::atomic::Ordering::Relaxed);
+                Some(data)
+            })
+        }
+    }
+
+    let origin = LabServer::start(LabConfig {
+        faults: Faults::parse("rate=4M").unwrap(),
+        ..LabConfig::default()
+    })
+    .await
+    .unwrap();
+    let (a, b, c) = (identity(), identity(), identity());
+    let coordinator = Arc::new(session(a.clone(), &[b.clone(), c.clone()]));
+    let dir = tempfile::tempdir().unwrap();
+    let lan = Lan::new(
+        tokio::runtime::Handle::current(),
+        dir.path().into(),
+        |_| true,
+        || {},
+    );
+    *lan.current.lock().unwrap() = Some(coordinator.clone());
+    let mut helpers = Vec::new();
+    let mut listeners = tokio::task::JoinSet::new();
+    for identity in [b, c] {
+        let helper = Arc::new(session(identity.clone(), std::slice::from_ref(&a)));
+        helpers.push(helper.clone());
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        coordinator
+            .book
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&fingerprint(&identity.cert))
+            .unwrap()
+            .routes[0]
+            .socket
+            .set_port(tcp.local_addr().unwrap().port());
+        let source = origin.addr();
+        listeners.spawn(async move {
+            loop {
+                let (stream,_) = tcp.accept().await.unwrap();
+                let _ = serve(&helper,&identity,stream,helper.approved_at(Ipv4Addr::LOCALHOST),
+                    |job,limit| async move { protocol::download_at(&job, &[source], &limit).await }).await;
+            }
+        });
+    }
+    let request = Request {
+        url: origin.url("/gen/16M/file.bin").parse().unwrap(),
+        headers: Default::default(),
+        dest: Destination::Dir(dir.path().to_owned()),
+    };
+    let source = Arc::new(FixtureOrigin(lan, Default::default()));
+    let opts = Options {
+        lan: Some(source.clone()),
+        ..Options::default()
+    };
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(30),
+        Download::start(request, opts).wait(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut expected = vec![0; 16 << 20];
+    content::fill(0, 0, &mut expected);
+    assert!(std::fs::read(outcome.path).unwrap() == expected);
+    assert!(source.1.load(std::sync::atomic::Ordering::Relaxed) >= PIECE as usize);
+    assert!(
+        helpers
+            .iter()
+            .all(|s| s.book.lock().unwrap().notice.is_some())
+    );
+}

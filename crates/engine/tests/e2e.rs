@@ -105,6 +105,51 @@ async fn segmented_download_uses_many_connections() {
 }
 
 #[tokio::test]
+async fn lan_pieces_and_local_retry_produce_the_same_file() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    #[derive(Debug, Default)]
+    struct Helpers(AtomicUsize);
+    impl mdm_engine::download::RangeSource for Helpers {
+        fn range<'a>(
+            &'a self,
+            _: &'a url::Url,
+            start: u64,
+            end: u64,
+            total: u64,
+            etag: &'a str,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>> {
+            Box::pin(async move {
+                assert_eq!(total, 32 << 20);
+                assert!(etag.starts_with('"'));
+                assert!(end - start <= mdm_engine::download::HELPER_PIECE);
+                match self.0.fetch_add(1, Ordering::SeqCst) {
+                    0 => None,          // helper disconnects
+                    1 => Some(vec![0]), // short reply
+                    _ => {
+                        let mut bytes = vec![0; (end - start) as usize];
+                        content::fill(7, start, &mut bytes);
+                        Some(bytes)
+                    }
+                }
+            })
+        }
+    }
+    let helpers = Arc::new(Helpers::default());
+    let opts = Options {
+        lan: Some(helpers.clone()),
+        ..fast_opts()
+    };
+    let s = server("rate=4M").await;
+    let (log, size) = fetch(&s, "/gen/32M/test.bin?seed=7", 7, opts).await;
+    assert_eq!(size, 32 << 20);
+    assert!(helpers.0.load(Ordering::SeqCst) >= 3);
+    assert!(log.iter().any(|r| r.status == 206));
+}
+
+#[tokio::test]
 async fn connections_skip_a_dead_address() {
     let s = server("").await;
     let port = s.url("/").parse::<url::Url>().unwrap().port().unwrap();

@@ -486,6 +486,8 @@ pub struct Settings {
     /// The local automation API (beyond IDM): status queries over the command channel. Off by
     /// default; `misterdownloadmanager-cli api on` turns it on.
     pub automation_api: bool,
+    /// LAN download cooperation, including decisions keyed by installation fingerprint.
+    pub lan: mdm_lan::Config,
     /// Options → Remote (#141, beyond IDM): paired phones and computers on the local network
     /// add and control downloads (crates/remote). Off by default.
     pub remote_on: bool,
@@ -758,6 +760,7 @@ impl Default for Settings {
             debrid_torrents: false,
             sounds: Default::default(),
             automation_api: false,
+            lan: Default::default(),
             remote_on: false,
             remote_port: mdm_remote::PORT,
             remote_listen: String::new(),
@@ -1453,6 +1456,15 @@ pub fn dns_choice(
 /// symbols): Options → Proxy / Socks, kept in step by the app ([`share_proxy`]); Windows' own
 /// settings in a process without them (the crash monitor).
 static OWN_PROXY: std::sync::RwLock<Option<mdm_engine::Proxy>> = std::sync::RwLock::new(None);
+
+pub fn lan_direct(url: &url::Url) -> bool {
+    OWN_PROXY
+        .read()
+        .unwrap()
+        .as_ref()
+        .unwrap_or(&mdm_engine::Proxy::System)
+        .allows_direct_helper(url)
+}
 /// The same for Options → Connection → DNS ([`share_dns`]).
 static OWN_DNS: std::sync::RwLock<Option<mdm_engine::DnsChoice>> = std::sync::RwLock::new(None);
 

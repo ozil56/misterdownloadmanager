@@ -553,6 +553,10 @@
 #. text in the Options window
 #. Options → Network adapter: the first choice: no adapter is chosen, the system picks one for each connection
 	Any (the system chooses)	Any (the system chooses)
+#. text in the Options window
+	Approve	Approve
+#. text in the Options window
+	Approved	Approved
 #. text in the Scheduler window
 	April	April
 #. window title in extracting archives (a download's log, the Archive password window); text in extracting archives (a download's log, the Archive password window); text in the Link grabber window
@@ -638,6 +642,10 @@
 	Automatically put in "{category}" category the following file types:	Automatically put in "{category}" category the following file types:
 #. text in the Options window
 	Automatically start downloading the following file types:	Automatically start downloading the following file types:
+#. text in the Options window
+	Available	Available
+#. text in the Options window
+	Awaiting approval	Awaiting approval
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Azerbaijan	Azerbaijan
@@ -738,6 +746,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Burundi	Burundi
+#. text in the Options window
+	Busy	Busy
 #. text in the Link grabber window
 #. Link grabber, a link's status: the server asked to try later (429, 503)
 	Busy, try later	Busy, try later
@@ -817,6 +827,8 @@
 #. text in the Options window
 #. {category} = a category name such as "Music" (keep the braces as they are)
 	Change folder for "{category}" category on last selected	Change folder for "{category}" category on last selected
+#. text in the Options window
+	Changes take effect immediately. Approve each computer on both ends after comparing its fingerprint.	Changes take effect immediately. Approve each computer on both ends after comparing its fingerprint.
 #. text in the Link grabber window
 #. Link grabber button (IDM's): tick every link
 	Check all	Check all
@@ -1170,6 +1182,12 @@
 #. text in the Add torrent window
 #. the DHT (finding peers without trackers) is turned off in Torrent settings
 	DHT off	DHT off
+#. text in the Options window
+	Disable	Disable
+#. text in the Options window
+	Disabled	Disabled
+#. text in the Options window
+	Discover and help other MDM computers	Discover and help other MDM computers
 #. text in errors.rs
 #. {error} = an error message (keep the braces as they are)
 	disk error: {error}	disk error: {error}
@@ -1888,6 +1906,10 @@
 #. button in Download video: where MDM takes yt-dlp and ffmpeg from
 #. the trailing ... means it opens a window: keep it
 	Helpers...	Helpers...
+#. text in the Options window
+	Helping is paused while local downloads or network limits are active.	Helping is paused while local downloads or network limits are active.
+#. message or event log entry in the main window; text in the Options window
+	Helping {peer} download a file.	Helping {peer} download a file.
 #. text in the queues
 #. what the computer does when the queue is done (verb: hibernate it)
 	Hibernate	Hibernate
@@ -2177,6 +2199,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Kyrgyzstan	Kyrgyzstan
+#. message or event log entry in the main window; button in the Options window; window title in the Options window
+	LAN cooperation	LAN cooperation
 #. text in langpick.rs; text in setup.rs
 #. window title (the interface language)
 	Language	Language
@@ -2312,6 +2336,8 @@
 #. Video helpers: MDM is asking the JavaScript runtimes on the computer (Node.js, Deno...) for their versions, to see which one yt-dlp can use
 #. the trailing ... means it is still going on: keep it
 	Looking for a JavaScript runtime on this computer...	Looking for a JavaScript runtime on this computer...
+#. text in the Options window
+	Looking for computers on the local network…	Looking for computers on the local network…
 #. text in the Add torrent window
 #. while a magnet link's file list is fetched, before any peer is found
 #. the trailing ... means it is still going on: keep it
@@ -4452,6 +4478,8 @@
 #. text in the Options window
 #. Options → Remote → Listen on: only programs on this computer can connect (127.0.0.1)
 	This computer only (127.0.0.1)	This computer only (127.0.0.1)
+#. text in the Options window
+	This computer's fingerprint	This computer's fingerprint
 #. text in extension.rs
 #. a check of Test browser integration: MDM was started from inside a zip (or from the temporary folder), which is deleted after it quits, so it can't be connected to the browsers
 	This copy runs from a temporary folder that will be deleted	This copy runs from a temporary folder that will be deleted

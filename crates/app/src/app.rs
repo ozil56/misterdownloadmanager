@@ -1591,6 +1591,7 @@ pub struct App {
     torrent_host: crate::torrents::Host,
     /// The remote control (#141): paired phones and computers on the local network.
     pub remote: Option<mdm_remote::Remote>,
+    lan: Option<mdm_lan::Lan>,
     /// Torrents a paired device sent, their files being looked up (`remote::poll_torrents`).
     pub remote_torrents: Vec<crate::remote::Lookup>,
     /// Click'n'Load (#37): what pages post waits here, for its site's answer and Link grabber.
@@ -2219,6 +2220,22 @@ impl App {
         // Moves MDM's end cut short (#1739): settled by their files, beside the window.
         app.settle_moves();
         app.remote = remote;
+        if !app.headless
+            && let Some(dir) = mdm_ipc::data_dir()
+        {
+            let repaint = ctx.clone();
+            let lan = mdm_lan::Lan::new(
+                app.rt.clone(),
+                dir.join("lan"),
+                crate::settings::lan_direct,
+                move || {
+                    repaint.request_ui_pass(egui::ViewportId::ROOT);
+                },
+            );
+            lan.limit(app.lan_rate());
+            lan.configure(&app.settings.lan, app.lan_busy());
+            app.lan = Some(lan);
+        }
         // Click'n'Load (#37): off unless Options → Archives and Link grabber turned it on.
         if let Err(why) = app.cnl.listen(app.settings.cnl_on) {
             // i18n: title of the notice when Click'n'Load couldn't start
@@ -2410,6 +2427,7 @@ impl App {
             torrents_started: false,
             torrent_host: crate::torrents::Host::new(),
             remote: None,
+            lan: None,
             remote_torrents: Vec::new(),
             cnl,
             free_space: Default::default(),
@@ -2807,6 +2825,24 @@ impl App {
     /// How many downloads run now: the ones sharing the limit for all downloads together.
     fn running(&self) -> usize {
         self.items.iter().filter(|i| i.live.is_some()).count()
+    }
+
+    fn lan_rate(&self) -> Option<u64> {
+        self.settings
+            .speed_limit()
+            .into_iter()
+            .chain(self.global.get())
+            .min()
+    }
+
+    fn lan_busy(&self) -> bool {
+        // The helper uses direct public connections. Honour a user's network and bandwidth
+        // restrictions by declining leases while those restrictions apply.
+        self.running() != 0
+            || matches!(self.settings.proxy_mode, 2 | 3)
+            || !self.settings.net_adapter.is_empty()
+            || self.settings.dns_mode != 0
+            || self.settings.limits_on
     }
 
     /// The speed limit holding a running download back (#1191, `model::Limit::binding`): its
@@ -4567,6 +4603,9 @@ impl App {
             self.dirty = true;
             return;
         }
+        if let Some(lan) = &self.lan {
+            lan.set_busy(true);
+        }
         // A video from a page: yt-dlp, not the engine.
         if self.item(id).is_some_and(|i| i.video.is_some()) {
             self.start_video(id, show);
@@ -4639,6 +4678,16 @@ impl App {
             crate::requestedit::apply_own(&own, &mut headers, &mut opts, limit);
         }
         // Download File Info's open answer for it, if it has one (#28); used once.
+        if self.settings.lan.enabled
+            && mdm_lan::shareable(&url)
+            && opts.proxy.allows_direct_helper(&url)
+            && headers.is_empty()
+            && login.is_none()
+            && context.cookies.is_none()
+            && context.post.is_none()
+        {
+            opts.lan = self.lan.clone().map(|lan| std::sync::Arc::new(lan) as _);
+        }
         let kept = self.kept_answers.remove(&id);
         // The file's own remembered limit, else the Speed Limiter's.
         opts.speed_limit = own_limit.or(self.settings.speed_limit());
@@ -8735,6 +8784,10 @@ impl App {
             crate::unix::set_run_at_startup(new.launch_on_startup);
         }
         self.settings = new;
+        if let Some(lan) = &self.lan {
+            lan.limit(self.lan_rate());
+            lan.configure(&self.settings.lan, self.lan_busy());
+        }
         crate::regional::set(&self.settings.regional);
         crate::webmark::set(self.settings.mark_downloads);
         // Options → Remote: listening started, stopped or moved.
@@ -9526,7 +9579,8 @@ impl App {
                             &self.downloads,
                             self.host_limits.learned(),
                         )
-                        .with_remote(self.remote.clone()),
+                        .with_remote(self.remote.clone())
+                        .with_lan(self.lan.clone()),
                     );
                 } else {
                     dialogs::raise(ctx, dialogs::dialog_viewport("options"));
@@ -14418,6 +14472,17 @@ impl App {
                 }
             }
         }
+        // The separate LAN window applies and saves consent as soon as a button is clicked.
+        if let Some(config) = self.options.as_ref().map(|d| d.lan_config())
+            && *config != self.settings.lan
+        {
+            self.settings.lan = config.clone();
+            if let Some(lan) = &self.lan {
+                lan.limit(self.lan_rate());
+                lan.configure(&self.settings.lan, self.lan_busy());
+            }
+            self.dirty = true;
+        }
         if let Some(mut s) = self.scheduler.take() {
             let mut actions = Vec::new();
             let open = s.show(
@@ -14928,6 +14993,26 @@ impl App {
         self.apply_video_places();
         self.apply_gone_looks(ctx);
         self.poll(ctx);
+        if self.settings.lan.enabled
+            && let Some(lan) = &self.lan
+        {
+            lan.limit(self.lan_rate());
+            lan.set_busy(self.lan_busy());
+            if self.notice.is_none()
+                && let Some(peer) = lan.take_notice()
+            {
+                self.notice = Some((
+                    crate::i18n::mark("LAN cooperation"),
+                    crate::i18n::fmt(
+                        crate::i18n::t("Helping {peer} download a file."),
+                        &[("peer", &peer)],
+                    ),
+                ));
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
+        }
         crate::crash::step(crate::crash::Step::RemoteTorrents);
         self.poll_remote_torrents();
         // What failed in any window, told here (dialogs::tell).
@@ -15235,6 +15320,9 @@ impl App {
     /// are written. `deadline`: the session's end, which can't wait for a disk that holds its
     /// writes; an Exit waits for the list however long it takes.
     fn finish(&mut self, deadline: Option<Instant>) {
+        if let Some(lan) = self.lan.take() {
+            lan.configure(&Default::default(), true);
+        }
         let began = Instant::now();
         // The longest first: the downloads save while the rest is done.
         let stopping = self.stop_for_the_end();

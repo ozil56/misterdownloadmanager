@@ -86,8 +86,25 @@ pub const MAX_CONNECTIONS: u32 = 32;
 /// engine never opens more, whatever it is given.
 pub const MAX_CONNECTIONS_UNLOCKED: u32 = 128;
 
+/// A range provider for the engine. None returns the lease to the local downloader.
+pub trait RangeSource: std::fmt::Debug + Send + Sync {
+    fn range<'a>(
+        &'a self,
+        url: &'a Url,
+        start: u64,
+        end: u64,
+        total: u64,
+        etag: &'a str,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>>;
+}
+
+/// Maximum bytes on loan to one helper in a single request.
+pub const HELPER_PIECE: u64 = 2 << 20;
+
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// Approved LAN helpers for ordinary public GET downloads.
+    pub lan: Option<Arc<dyn RangeSource>>,
     /// Max simultaneous connections. IDM's default is 8 (notes/ENGINE.md §4). Read through
     /// [`Options::connections`], which keeps it in `1..=MAX_CONNECTIONS_UNLOCKED`.
     pub max_connections: u32,
@@ -274,6 +291,17 @@ pub enum Proxy {
     Pac { script: Arc<str> },
 }
 
+impl Proxy {
+    /// May a LAN helper connect directly for this URL under the selected proxy settings?
+    pub fn allows_direct_helper(&self, url: &Url) -> bool {
+        match self {
+            Self::None => true,
+            Self::System => net::system_proxy(url).is_none(),
+            Self::Manual { .. } | Self::Pac { .. } => false,
+        }
+    }
+}
+
 /// Whether the engine can download `url`: http, https, ftp, ftps (implicit TLS) and ftpes
 /// (explicit TLS). Magnet links are the torrent engine's.
 pub fn supported(url: &Url) -> bool {
@@ -283,6 +311,7 @@ pub fn supported(url: &Url) -> bool {
 impl Default for Options {
     fn default() -> Self {
         Options {
+            lan: None,
             max_connections: 8,
             min_split: 12 * 1024,
             connect_timeout: Duration::from_secs(30),
@@ -1529,6 +1558,7 @@ impl Download {
             planner: Mutex::new(None),
             limiter: Limiter::new(None),
             best_speed: Default::default(),
+            first_helper: Default::default(),
             received: Default::default(),
             link: Default::default(),
             disk_held: Default::default(),
@@ -1653,6 +1683,8 @@ pub async fn fetch(
 }
 
 struct Shared {
+    /// Log the first accepted LAN range once per download.
+    first_helper: std::sync::Once,
     view: Mutex<Snapshot>,
     /// What the download's client learnt of its server (#140); the look's when it went on
     /// from the look's answer.
@@ -1852,6 +1884,8 @@ struct Ctx {
 
 /// An answer's body coming in: an HTTP response, or an FTP transfer.
 pub(crate) enum Body {
+    /// A bounded range already validated and received over the helper's TLS connection.
+    Lan(Option<Bytes>),
     Http(Response),
     Ftp(crate::ftp::Transfer),
     /// An answer to the browser-like connection (#668, `crate::browserlike`).
@@ -1866,6 +1900,7 @@ impl Body {
     /// The next bytes; None at the end.
     async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, Error> {
         match self {
+            Body::Lan(data) => Ok(data.take()),
             Body::Http(r) => Ok(r.chunk().await?),
             Body::Ftp(t) => t.chunk().await,
             Body::Browser(b) => b.chunk().await,
@@ -1879,6 +1914,7 @@ impl Body {
     /// The bytes it will carry, if known.
     fn len(&self) -> Option<u64> {
         match self {
+            Body::Lan(data) => Some(data.as_ref().map_or(0, |b| b.len() as u64)),
             Body::Http(r) => r.content_length(),
             Body::Ftp(t) => t.expected(),
             Body::Browser(b) => b.len(),
@@ -1895,6 +1931,7 @@ impl Body {
     /// its Content-Length); FTP's and the browser-like connection's are set when it opens.
     fn counts_down(&self) -> bool {
         match self {
+            Body::Lan(_) => true,
             Body::Http(_) => true,
             Body::Ftp(_) | Body::Browser(_) => false,
             Body::Prefixed(_, rest) => rest.counts_down(),
@@ -1904,6 +1941,7 @@ impl Body {
     /// Done with it, at its end or before: its connection may serve the next request.
     async fn done(self, at_end: bool) {
         match self {
+            Body::Lan(_) => {}
             // Read the end of the body so the connection goes back to the pool.
             Body::Http(mut r) => {
                 if !at_end {
@@ -5012,7 +5050,13 @@ async fn receive_all(
                 if let Some(cap) = ctx.opts.cap().filter(|c| overlap < *c && ctx.ftp.is_none()) {
                     to = to.min(from - overlap + cap);
                 }
-                request(ctx, target, from - overlap, to).await?
+                let start = from - overlap;
+                if let Some((data, end)) = helper_range(ctx, id, target, start, to).await? {
+                    to = end;
+                    Body::Lan(Some(data.into()))
+                } else {
+                    request(ctx, target, start, to).await?
+                }
             }
         };
         match receive(ctx, id, b, from, to, overlap, whole).await? {
@@ -5037,6 +5081,62 @@ enum Received {
     Lost,
     /// All of a capped request (`request_cap`) came, up to here; the segment goes on.
     More(u64),
+}
+
+/// Leave the probe on the initiating machine. A failed lease falls straight through to
+/// the ordinary range request, with exactly the same offset and resume overlap.
+async fn helper_range(
+    ctx: &Ctx,
+    id: WorkerId,
+    target: &Target,
+    start: u64,
+    end: u64,
+) -> Result<Option<(Vec<u8>, u64)>, Error> {
+    let Some(lan) = &ctx.opts.lan else {
+        return Ok(None);
+    };
+    if id == 0
+        || end.saturating_sub(start) < 128 * 1024
+        || ctx.ftp.is_some()
+        || ctx.browser.is_some()
+        || ctx.opts.unlocker.is_some()
+        || ctx.opts.post.is_some()
+        || target.post.is_some()
+        || !target.headers.is_empty()
+        || !ctx.opts.proxy.allows_direct_helper(&target.url)
+        || !ctx.opts.route.is_any()
+        || !ctx.opts.hosts.is_empty()
+        || !ctx.opts.family.is_empty()
+        || !matches!(ctx.opts.dns.dns, crate::dns::Dns::System)
+    {
+        return Ok(None);
+    }
+    let etag = {
+        let v = ctx.validators.lock().unwrap();
+        if v.etag_host.as_deref() != target.url.host_str() {
+            return Ok(None);
+        }
+        v.etag.clone()
+    };
+    let Some(etag) = etag else { return Ok(None) };
+    let end = end.min(start.saturating_add(HELPER_PIECE));
+    let data = tokio::select! {
+        _ = ctx.cancel.cancelled() => return Err(Error::Cancelled),
+        data = lan.range(&target.url,start,end,ctx.size,&etag) => data,
+    };
+    let data = data.filter(|d| d.len() as u64 == end - start);
+    if data.is_some() {
+        ctx.shared.first_helper.call_once(|| {
+            ctx.shared.event(format!(
+                "LAN helper returned bytes {start}-{} of {}",
+                end - 1,
+                ctx.size
+            ))
+        });
+        ctx.learn_ranges(true);
+        ctx.range_answered.notify_waiters();
+    }
+    Ok(data.map(|d| (d, end)))
 }
 
 /// `GET` bytes `[from, to)`; checks the server returned exactly that range of the same file.
@@ -6178,7 +6278,11 @@ async fn receive(
                 return Ok(Received::Complete(end));
             }
             // A capped request (`request_cap`) answered in full: the next one goes on.
-            None if ended && err.is_none() && out.pos >= to && ctx.opts.cap().is_some() => {
+            None if ended
+                && err.is_none()
+                && out.pos >= to
+                && (ctx.opts.cap().is_some() || matches!(body, Body::Lan(_))) =>
+            {
                 return Ok(Received::More(out.pos));
             }
             None if ended => return Err(err.unwrap_or(Error::ShortBody)),

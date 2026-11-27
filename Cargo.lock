@@ -4631,6 +4631,7 @@ dependencies = [
  "mdm-geo",
  "mdm-ipc",
  "mdm-labserver",
+ "mdm-lan",
  "mdm-remote",
  "mdm-tools",
  "mdm-torrent",
@@ -4871,6 +4872,30 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "url",
+]
+
+[[package]]
+name = "mdm-lan"
+version = "0.5.2"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "hex",
+ "mdm-engine",
+ "mdm-ipc",
+ "mdm-labserver",
+ "network-interface",
+ "rcgen",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
  "url",
 ]
 

@@ -1,5 +1,7 @@
 # Mister Download Manager
 
+This fork adds opt-in LAN download cooperation. Open **Options → Remote → LAN cooperation** on each desktop to discover and approve helpers. Build this branch to use the feature. [局域网协同下载说明](docs/lan-cooperation.md)
+
 <p align="center">
   <img src="docs/images/logo.png" alt="Mister Download Manager's logo" width="160">
 </p>
