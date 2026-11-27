@@ -1355,10 +1355,14 @@
 	DHT off	DHT 已关闭
 #. LAN cooperation
 	Disable	禁用
+#. Options → Remote
+	Disable connection	禁用此连接
 #. LAN cooperation
 	Disabled	已禁用
 #. LAN cooperation
-	Discover and help other MDM computers	发现其他 MDM 并参与局域网协同下载
+	Discover and help other MDM computers	参与局域网协同下载
+#. Options → Remote
+	Discovered computers	发现的计算机
 #. text in errors.rs
 #. {error} = an error message (keep the braces as they are)
 #, machine
@@ -1703,6 +1707,8 @@
 #. Site rule / a download's Connection settings: the hint under the User-Agent box
 #, machine
 	Empty: the browser's, or the one set in Options	留空：使用浏览器设置，或“选项”中设置的
+#. Options → Remote
+	Enable connection	启用此连接
 #. text in crashui.rs
 #. crash report window button: end the frozen MDM and start it again
 #, machine
@@ -1723,6 +1729,8 @@
 #. window title in the Scheduler window
 #, machine
 	Enter queue name	输入队列名称
+#. Headless web remote
+	Enter the code from the server log or run misterdownloadmanager-cli pair on the server.	输入服务器日志中的配对码，或在服务器上运行 misterdownloadmanager-cli pair 获取配对码。
 #. text in rssdlg.rs
 #. RSS feeds window, Download rules: which episodes to take (season x episode)
 #, machine
@@ -2477,6 +2485,8 @@
 #. text in a dialog box
 #, machine
 	Invalid address	地址无效
+#. Options → Remote
+	IP address	IP 地址
 #. text in the Options window
 #. Options → DNS over HTTPS: label before the server's IP addresses, which may be left empty
 #, machine
@@ -2799,6 +2809,8 @@
 #. where a magnet's peers came from: computers on your own network; {peers} = "3 peers"
 #, machine
 	Local network: {peers}	本地网络：{peers}
+#. Options → Remote
+	Local subnets to share	开放的本机网段
 #. text in the Batch download window; text in a dialog box; text in a download's Properties window
 #. noun: the user name for the server (an input box follows)
 #. noun: the user name and password section
@@ -3425,6 +3437,8 @@
 #. text in langpick.rs
 #, machine
 	No language matches.	无匹配语言。
+#. Options → Remote
+	No local IPv4 subnets are available.	当前没有可用的本机 IPv4 网段。
 #. text in the Options window
 #. Options → Remote → Status: on, but the computer has no local network address now
 #, machine
@@ -3623,6 +3637,8 @@
 #. text in the Options window
 #, machine
 	Offer to download links copied to the clipboard	对复制到剪贴板的链接提示下载
+#. Options → Remote
+	Offline	离线
 #. text in the Link grabber window
 #. Link grabber, a link's status: the server hasn't the file; {status} is the HTTP code (404)
 #, machine
@@ -4343,6 +4359,8 @@
 #. the preview pane when no download is selected, under its title
 #, machine
 	Select a download to see its picture and details here.	选择一个下载任务以在此处查看其图片和详细信息。
+#. Options → Remote
+	Select a local subnet to start discovering computers.	请选择本机要开放的网段，以开始发现协作设备。
 #. button in playlistdlg.rs; button in the Add torrent window; text in torrentfiles.rs; text in zippreview.rs
 #. button in Download video for a playlist: tick every video
 #, machine
@@ -4931,6 +4949,8 @@
 #. Sunday, as short as a calendar's column head (two letters in English)
 #, machine
 	Su	周日
+#. Options → Remote
+	Subnet	网段
 #. text in the Download video window
 #. label before the list of a video's subtitle languages
 #, machine

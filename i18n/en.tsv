@@ -553,10 +553,6 @@
 #. text in the Options window
 #. Options → Network adapter: the first choice: no adapter is chosen, the system picks one for each connection
 	Any (the system chooses)	Any (the system chooses)
-#. text in the Options window
-	Approve	Approve
-#. text in the Options window
-	Approved	Approved
 #. text in the Scheduler window
 	April	April
 #. window title in extracting archives (a download's log, the Archive password window); text in extracting archives (a download's log, the Archive password window); text in the Link grabber window
@@ -644,8 +640,6 @@
 	Automatically start downloading the following file types:	Automatically start downloading the following file types:
 #. text in the Options window
 	Available	Available
-#. text in the Options window
-	Awaiting approval	Awaiting approval
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Azerbaijan	Azerbaijan
@@ -813,9 +807,6 @@
 #. a country's name (where a download's server is)
 	Central African Republic	Central African Republic
 #. text in the Options window
-#. Options → Remote → Status: the certificate's fingerprint, which the phone's browser shows when it warns about it; {fingerprint} = hex digits
-	Certificate (SHA-256): {fingerprint}	Certificate (SHA-256): {fingerprint}
-#. text in the Options window
 #. Options → DNS over TLS: label before the name the server's certificate shows
 	Certificate name:	Certificate name:
 #. text in countries.rs
@@ -827,8 +818,6 @@
 #. text in the Options window
 #. {category} = a category name such as "Music" (keep the braces as they are)
 	Change folder for "{category}" category on last selected	Change folder for "{category}" category on last selected
-#. text in the Options window
-	Changes take effect immediately. Approve each computer on both ends after comparing its fingerprint.	Changes take effect immediately. Approve each computer on both ends after comparing its fingerprint.
 #. text in the Link grabber window
 #. Link grabber button (IDM's): tick every link
 	Check all	Check all
@@ -958,9 +947,6 @@
 #. text in remote.rs
 #. remote control page (on a phone): label of the pairing code's box (8 digits)
 	Code	Code
-#. text in the Options window
-#. Options → Remote → Pair a device: label before the 8-digit code
-	Code:	Code:
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Colombia	Colombia
@@ -1177,17 +1163,18 @@
 #. text in a download's Properties window
 	Description:	Description:
 #. text in the Options window
-#. column title: a paired phone's or computer's name
 	Device	Device
 #. text in the Add torrent window
 #. the DHT (finding peers without trackers) is turned off in Torrent settings
 	DHT off	DHT off
 #. text in the Options window
-	Disable	Disable
+	Disable connection	Disable connection
 #. text in the Options window
 	Disabled	Disabled
-#. text in the Options window
+#. checkbox in the Options window
 	Discover and help other MDM computers	Discover and help other MDM computers
+#. text in the Options window
+	Discovered computers	Discovered computers
 #. text in errors.rs
 #. {error} = an error message (keep the braces as they are)
 	disk error: {error}	disk error: {error}
@@ -1234,8 +1221,7 @@
 	Don't start downloading automatically from the following sites:	Don't start downloading automatically from the following sites:
 #. text in the Options window
 	Don't take files smaller than (KB, 0 = any size):	Don't take files smaller than (KB, 0 = any size):
-#. text in the Options window; text in a download's progress window
-#. button: close the window (the device is paired)
+#. text in a download's progress window
 	Done	Done
 #. button in the Options window
 #. button (short): move the account down the list
@@ -1447,6 +1433,8 @@
 #. text in requestedit.rs
 #. Site rule / a download's Connection settings: the hint under the User-Agent box
 	Empty: the browser's, or the one set in Options	Empty: the browser's, or the one set in Options
+#. text in the Options window
+	Enable connection	Enable connection
 #. text in crashui.rs
 #. crash report window button: end the frozen MDM and start it again
 	End and restart MDM	End and restart MDM
@@ -1461,6 +1449,9 @@
 	Enter new address to download	Enter new address to download
 #. window title in the Scheduler window
 	Enter queue name	Enter queue name
+#. text in remote.rs
+#. headless remote control page: where to get the pairing code
+	Enter the code from the server log or run misterdownloadmanager-cli pair on the server.	Enter the code from the server log or run misterdownloadmanager-cli pair on the server.
 #. text in rssdlg.rs
 #. RSS feeds window, Download rules: which episodes to take (season x episode)
 	Episodes:	Episodes:
@@ -1496,9 +1487,6 @@
 #. text in the Options window
 #. Options → Network adapter: every connection goes out through the chosen adapter, from this address (none goes another way); {ip} its address
 	Every connection goes through it, from {ip}.	Every connection goes through it, from {ip}.
-#. text in the Options window
-#. Options → Remote → Listen on: the default: each of the computer's private local network addresses (never one the internet reaches)
-	Every local network address	Every local network address
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Everything at its normal size (100%)	Everything at its normal size (100%)
 #. text in the Download video window
@@ -2056,6 +2044,8 @@
 #. text in a dialog box
 	Invalid address	Invalid address
 #. text in the Options window
+	IP address	IP address
+#. text in the Options window
 #. Options → DNS over HTTPS: label before the server's IP addresses, which may be left empty
 	IP addresses (optional):	IP addresses (optional):
 #. text in countries.rs
@@ -2073,10 +2063,6 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Israel	Israel
-#. text in the Options window
-#. Options → Remote → Status: it could not start; {error} = the system's reason
-#. {error} = an error message (keep the braces as they are)
-	It could not start: {error}	It could not start: {error}
 #. text in extracting archives (a download's log, the Archive password window)
 #. why an archive wasn't extracted (after "Couldn't extract {name}: ")
 	it holds too many files or folders	it holds too many files or folders
@@ -2199,7 +2185,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Kyrgyzstan	Kyrgyzstan
-#. message or event log entry in the main window; button in the Options window; window title in the Options window
+#. message or event log entry in the main window; text in the Options window
 	LAN cooperation	LAN cooperation
 #. text in langpick.rs; text in setup.rs
 #. window title (the interface language)
@@ -2212,9 +2198,6 @@
 	larger than a feed can be	larger than a feed can be
 #. text in the Batch download window
 	Last file:	Last file:
-#. text in the Options window
-#. column title: when the device last reached MDM
-	Last seen	Last seen
 #. text in a download's Properties window
 #. {last} = the date and time of the last attempt to download
 	Last try  {last}	Last try  {last}
@@ -2233,9 +2216,6 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Lesotho	Lesotho
-#. checkbox in the Options window
-#. Options → Remote check box (off by default)
-	Let phones and computers on the local network control MDM	Let phones and computers on the local network control MDM
 #. text in helpers.rs
 #. Video helpers: what the JavaScript runtime is for, after its name (yt-dlp is a program's name)
 	lets yt-dlp list all of YouTube's qualities	lets yt-dlp list all of YouTube's qualities
@@ -2290,9 +2270,6 @@
 #. text in playlistdlg.rs
 #. button in Download video: go on listing a playlist from where it stopped
 	List the rest	List the rest
-#. text in the Options window
-#. Options → Remote: label before the choice of the address MDM listens on
-	Listen on:	Listen on:
 #. text in playlistdlg.rs
 #. in Download video, yt-dlp stopped part-way through a playlist; {n} = how many were listed, {error} = why
 #. {n} = a number; {error} = an error message (keep the braces as they are)
@@ -2317,6 +2294,8 @@
 #. text in the Add torrent window
 #. where a magnet's peers came from: computers on your own network; {peers} = "3 peers"
 	Local network: {peers}	Local network: {peers}
+#. text in the Options window
+	Local subnets to share	Local subnets to share
 #. text in the Batch download window; text in a dialog box; text in a download's Properties window
 #. noun: the user name for the server (an input box follows)
 #. noun: the user name and password section
@@ -2451,9 +2430,6 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Mayotte	Mayotte
-#. text in the Options window
-#. Options → Remote → Pair a device: the remote control isn't listening (no network, port taken): the Remote page says why
-	MDM can't be reached on the network now: Options → Remote says why.	MDM can't be reached on the network now: Options → Remote says why.
 #. text in remote.rs
 #. remote control page (on a phone): the address typed isn't one MDM downloads (not http, https, ftp or magnet)
 	MDM cannot download this address.	MDM cannot download this address.
@@ -2723,9 +2699,6 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	New Caledonia	New Caledonia
-#. button in the Options window
-#. Options → Remote → Pair a device: button: show a new code
-	New code	New code
 #. text in the Options window
 #. tooltip of Options → Save to → "Save every download in "General" category's folder"
 	New downloads of every category go to this one folder; their categories still sort the list. A download's folder can still be changed in the window that starts it, and the downloads already in the list stay where they are.	New downloads of every category go to this one folder; their categories still sort the list. A download's folder can still be changed in the window that starts it, and the downloads already in the list stay where they are.
@@ -2810,8 +2783,7 @@
 #. text in langpick.rs
 	No language matches.	No language matches.
 #. text in the Options window
-#. Options → Remote → Status: on, but the computer has no local network address now
-	No local network now: it starts when the computer joins one.	No local network now: it starts when the computer joins one.
+	No local IPv4 subnets are available.	No local IPv4 subnets are available.
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. Tell a friend: Email found no mail program
 	No mail app opened.	No mail app opened.
@@ -2950,14 +2922,13 @@
 	Off with the proxy: uTP goes over UDP, which a SOCKS5 proxy doesn't carry	Off with the proxy: uTP goes over UDP, which a SOCKS5 proxy doesn't carry
 #. text in the Add torrent window
 	Off: a finished torrent stops, like any download.	Off: a finished torrent stops, like any download.
-#. text in the Options window
-#. Options → Remote → Status: the remote control is off
-	Off: nothing on the network can reach MDM.	Off: nothing on the network can reach MDM.
 #. text in rssdlg.rs
 #. RSS feeds window, Download rules: under the rule's feeds; the rule was turned off because every feed it watched was removed
 	Off: the feeds it watched were removed.	Off: the feeds it watched were removed.
 #. text in the Options window
 	Offer to download links copied to the clipboard	Offer to download links copied to the clipboard
+#. text in the Options window
+	Offline	Offline
 #. text in the Link grabber window
 #. Link grabber, a link's status: the server hasn't the file; {status} is the HTTP code (404)
 	Offline ({status})	Offline ({status})
@@ -2974,18 +2945,9 @@
 #. text in the Scheduler window
 #. the Scheduler, under "Wake the computer to run this queue" (macOS): scheduling a wake needs an administrator's password
 	On macOS, only an administrator can schedule a wake	On macOS, only an administrator can schedule a wake
-#. text in remote.rs
-#. remote control page (on a phone): how to pair; "Options", "Remote" and "Pair a device" are MDM's dialog, tab and button
-	On the computer, open Options, then Remote, and click Pair a device. Enter the code it shows.	On the computer, open Options, then Remote, and click Pair a device. Enter the code it shows.
-#. text in the Options window
-#. Options → Remote → Pair a device: how to pair
-	On the phone, scan this code with the camera, or open the address and enter the code.	On the phone, scan this code with the camera, or open the address and enter the code.
 #. text in the Options window
 #. Options → Sites Logins → Cookies for video sites, a Chrome-like browser chosen on Windows
 	On Windows, Chrome, Edge and Brave may lock their cookies. Firefox works.	On Windows, Chrome, Edge and Brave may lock their cookies. Firefox works.
-#. text in the Options window
-#. Options → Remote → Status: on; the address follows in a box below
-	On. On the phone, open this address:	On. On the phone, open this address:
 #. text in the Scheduler window; option (radio button) in the Scheduler window
 	Once at	Once at
 #. text in extension.rs
@@ -3012,9 +2974,6 @@
 #. tooltip (why a control is greyed) in the Download video window
 #. why "Put them into the video" is greyed: the chosen file type can't hold subtitles
 	Only MP4 and MKV videos can hold subtitles	Only MP4 and MKV videos can hold subtitles
-#. text in the Options window
-#. Options → Remote, at the bottom of the page
-	Only paired devices see or change anything. The first time, the phone's browser warns about MDM's own certificate: its fingerprint is the one above.	Only paired devices see or change anything. The first time, the phone's browser warns about MDM's own certificate: its fingerprint is the one above.
 #. text in playlistdlg.rs
 #. in Download video, a list longer than MDM lists: only its first {n} videos are shown
 #. {n} = a number (keep the braces as they are)
@@ -3095,22 +3054,9 @@
 #. text in remote.rs
 #. remote control page (on a phone): button: pair this phone with MDM
 	Pair	Pair
-#. window title in the Options window
-#. window title: Options → Remote → Pair a device...
-	Pair a device	Pair a device
-#. button in the Options window
-#. Options → Remote button: shows a code (and a QR code) that pairs a phone
-#. the trailing ... means it opens a window: keep it
-	Pair a device...	Pair a device...
 #. text in remote.rs
 #. remote control page (on a phone): title of the pairing screen
 	Pair with Mister Download Manager	Pair with Mister Download Manager
-#. text in the Options window
-#. column title: when the device was paired
-	Paired	Paired
-#. text in the Options window
-#. Options → Remote: label above the list of paired phones and computers
-	Paired devices:	Paired devices:
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Pakistan	Pakistan
@@ -3199,11 +3145,7 @@
 	Poland	Poland
 #. label in the Options window
 	Port	Port
-#. text in the Options window
-#. Options → Remote → Status: another program uses the port; {port} = its number
-	Port {port} is used by another program: choose another.	Port {port} is used by another program: choose another.
-#. text in the Options window; text in the Add torrent window
-#. Options → Remote: label before the port number box
+#. text in the Add torrent window
 #. Torrent settings: the port to listen on (empty: any)
 	Port:	Port:
 #. text in countries.rs
@@ -3361,9 +3303,6 @@
 #. text in the Options window
 #. tab title: control MDM from a phone or another computer on the local network
 	Remote	Remote
-#. text in the Options window
-#. Options page title: control MDM from a phone or another computer on the local network
-	Remote control	Remote control
 #. button in the Options window; text in remote.rs; button in rssdlg.rs
 #. verb: remove the item
 #. remote control page (on a phone): button: remove a download from the list
@@ -3520,6 +3459,8 @@
 #. text in preview.rs
 #. the preview pane when no download is selected, under its title
 	Select a download to see its picture and details here.	Select a download to see its picture and details here.
+#. text in the Options window
+	Select a local subnet to start discovering computers.	Select a local subnet to start discovering computers.
 #. button in playlistdlg.rs; button in the Add torrent window; text in torrentfiles.rs; text in zippreview.rs
 #. button in Download video for a playlist: tick every video
 	Select all	Select all
@@ -3910,7 +3851,7 @@
 #. text in the Options window
 #. column title: the account's state (premium, days left)
 	State	State
-#. text in the Link grabber window; group box title in the Options window; text in a download's progress window; text in the Scheduler window
+#. text in the Link grabber window; text in the Options window; text in a download's progress window; text in the Scheduler window
 #. noun: label before the download's state
 #. column title: the download's state
 	Status	Status
@@ -3973,6 +3914,8 @@
 #. text in the Scheduler window
 #. Sunday, as short as a calendar's column head (two letters in English)
 	Su	Su
+#. text in the Options window
+	Subnet	Subnet
 #. text in the Download video window
 #. label before the list of a video's subtitle languages
 	Subtitles	Subtitles
@@ -4110,9 +4053,6 @@
 #. text in extension.rs
 #. a check of Test browser integration: the browsers find MDM's helper program
 	The browsers can find Mister Download Manager	The browsers can find Mister Download Manager
-#. text in the Options window
-#. Options → Remote → Status: the settings were changed; they apply on OK
-	The changes apply when you click OK.	The changes apply when you click OK.
 #. message or event log entry in the main window
 	The clipboard holds no text. Copy some links, or a text with links in it, and try again.	The clipboard holds no text. Copy some links, or a text with links in it, and try again.
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
@@ -4461,9 +4401,6 @@
 	This category or queue holds no downloads yet.	This category or queue holds no downloads yet.
 #. text in a download's progress window
 	This character is not allowed in a file name	This character is not allowed in a file name
-#. text in the Options window
-#. Options → Remote → Pair a device: the code ran out (10 minutes, or 5 wrong tries)
-	This code can't be used any more.	This code can't be used any more.
 #. text in whereis.rs
 	this computer	this computer
 #. text in win32.rs
@@ -4475,11 +4412,6 @@
 #. text in the Scheduler window
 #. the Scheduler, under "Wake the computer to run this queue" (Linux): the computer has no clock chip with a wake alarm that Linux shows
 	This computer has no wake alarm that programs can set	This computer has no wake alarm that programs can set
-#. text in the Options window
-#. Options → Remote → Listen on: only programs on this computer can connect (127.0.0.1)
-	This computer only (127.0.0.1)	This computer only (127.0.0.1)
-#. text in the Options window
-	This computer's fingerprint	This computer's fingerprint
 #. text in extension.rs
 #. a check of Test browser integration: MDM was started from inside a zip (or from the temporary folder), which is deleted after it quits, so it can't be connected to the browsers
 	This copy runs from a temporary folder that will be deleted	This copy runs from a temporary folder that will be deleted
@@ -4752,9 +4684,6 @@
 #. text in extension.rs
 #. the headline of the window that shows how to turn on the Safari extension
 	Turn on the extension in Safari	Turn on the extension in Safari
-#. tooltip (why a control is greyed) in the Options window
-#. why Options → Remote → Pair a device... is greyed
-	Turn on the remote control first.	Turn on the remote control first.
 #. text in the Add torrent window
 #. Torrent settings, under the public tracker list's address: turning the switch off doesn't take away the trackers it added to torrents
 	Turned off, the trackers already added stay.	Turned off, the trackers already added stay.
@@ -5053,10 +4982,6 @@
 #. message or event log entry in the main window
 #. event log: after Refresh download address, the download waits for the browser's next download of the same file, whose address it takes
 	Waiting for a new address from the browser	Waiting for a new address from the browser
-#. text in the Options window
-#. Options → Remote → Pair a device: how long the code stays valid; {time} = minutes:seconds ("9:58")
-#. {time} = a time of day (keep the braces as they are)
-	Waiting for the device. The code works for {time}.	Waiting for the device. The code works for {time}.
 #. message or event log entry in the main window
 	Waiting: the download limit is reached (Scheduler)	Waiting: the download limit is reached (Scheduler)
 #. text in the Scheduler window
@@ -5279,9 +5204,6 @@
 #. {count} = "2 downloading"; {speed} = all of them together, like "1.25 MB/sec"
 #. {count} = a number (keep the braces as they are)
 	{count}, {speed}	{count}, {speed}
-#. text in the Options window
-#. Options → Remote → Pair a device: done; {device} = the name it was given
-	{device} is paired. It can control MDM now.	{device} is paired. It can control MDM now.
 #. text in remote.rs; text in traypanel.rs
 #. remote control page (on a phone): progress; {done} and {size} are sizes ("1.2 MB of 7.5 MB")
 #. {size} = a file size such as "4.2 MB" (keep the braces as they are)

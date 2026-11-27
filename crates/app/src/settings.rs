@@ -486,10 +486,9 @@ pub struct Settings {
     /// The local automation API (beyond IDM): status queries over the command channel. Off by
     /// default; `misterdownloadmanager-cli api on` turns it on.
     pub automation_api: bool,
-    /// LAN download cooperation, including decisions keyed by installation fingerprint.
+    /// Desktop LAN cooperation, selected local subnets and per-device subnet choices.
     pub lan: mdm_lan::Config,
-    /// Options → Remote (#141, beyond IDM): paired phones and computers on the local network
-    /// add and control downloads (crates/remote). Off by default.
+    /// Headless web remote (crates/remote). The server launch options set this flag.
     pub remote_on: bool,
     /// Its port.
     pub remote_port: u16,

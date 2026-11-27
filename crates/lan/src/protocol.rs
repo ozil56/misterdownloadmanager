@@ -4,7 +4,6 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use reqwest::header;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use url::Url;
 
 pub use mdm_engine::download::HELPER_PIECE as PIECE;
@@ -70,25 +69,6 @@ impl Job {
         );
         Ok(n as usize)
     }
-}
-
-pub async fn send_job(stream: &mut (impl AsyncWrite + Unpin), job: &Job) -> Result<()> {
-    let json = serde_json::to_vec(job)?;
-    ensure!(json.len() <= 8192);
-    stream.write_u16(json.len() as u16).await?;
-    stream.write_all(&json).await?;
-    stream.flush().await?;
-    Ok(())
-}
-
-pub async fn read_job(stream: &mut (impl AsyncRead + Unpin)) -> Result<Job> {
-    let len = stream.read_u16().await?;
-    ensure!(len <= 8192);
-    let mut data = vec![0; usize::from(len)];
-    stream.read_exact(&mut data).await?;
-    let job: Job = serde_json::from_slice(&data)?;
-    job.len()?;
-    Ok(job)
 }
 
 pub async fn download(job: Job, limit: std::sync::Arc<Limiter>) -> Result<Vec<u8>> {

@@ -1,6 +1,6 @@
 # Mister Download Manager
 
-This fork adds opt-in LAN download cooperation. Open **Options → Remote → LAN cooperation** on each desktop to discover and approve helpers. Build this branch to use the feature. [局域网协同下载说明](docs/lan-cooperation.md)
+This fork adds opt-in LAN download cooperation. In **Options → Remote** on each desktop, turn on cooperation and select the local subnets to share. Available helpers join automatically, and each device’s connections can be enabled or disabled by subnet. Build this branch to use the feature. [局域网协同下载说明](docs/lan-cooperation.md)
 
 <p align="center">
   <img src="docs/images/logo.png" alt="Mister Download Manager's logo" width="160">
@@ -356,8 +356,7 @@ right-to-left window.
   down if you like.
 - **Through your VPN only**, if you want: hold every download to one network adapter, with a kill
   switch, and choose an encrypted DNS. Each download shows its server's country.
-- **From your phone, or on a server**: control MDM from a phone on your home network, or run it
-  without a window on a NAS (Docker, Unraid) ([how](docs/server.md)).
+- **Headless server**: run MDM on a NAS (Docker, Unraid) and manage its downloads from your phone. [Server setup](docs/server.md).
 - **Works from scripts too**: IDM's command-line switches, a command-line tool, and a local API for other programs ([how](docs/command-line.md)).
 - **Works with your AI assistant**: an MCP server lets Claude, Cursor or VS Code list, add, pause and remove your downloads ([set it up](docs/ai-assistants.md)).
 - **Leaves you some speed**: limit one download or all of them, only while you're at the computer.

@@ -187,18 +187,11 @@ Archives (zip, 7z, rar, tar, gz, xz), and [Link grabber](link-grabber.md).
 
 ## Remote
 
-![Options: Remote](images/options-remote.webp)
-
-Control MDM from your phone or another computer on the local network: see
-[Control MDM from your phone](remote-control.md).
-
-- **Let phones and computers on the local network control MDM** (off by default).
-- **Listen on** — every local network address (the default), this computer only, or one address.
-- **Port** — 8463 by default.
-- **Status** — what it is doing, the address to open on the phone, and the certificate's
-  fingerprint.
-- **Paired devices** — **Pair a device...** shows a QR code and a code; **Remove** unpairs the
-  device selected, at once.
+Turn on **Discover and help other MDM computers** to participate in LAN downloads.
+Select the local subnets you want to share. The switch and all new subnets are off by default.
+MDM remembers your choices when the switch is turned off and on. The table lists other
+participating computers by subnet. Select a connection and click **Disable connection**
+or **Enable connection**. MDM remembers each device and subnet across restarts.
 
 ## Elsewhere
 

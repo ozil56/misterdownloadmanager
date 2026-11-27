@@ -14,14 +14,12 @@ hex.workspace = true
 mdm-ipc.workspace = true
 mdm-engine.workspace = true
 network-interface.workspace = true
-rcgen.workspace = true
 reqwest.workspace = true
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+snow = { version = "0.10", default-features = false, features = ["ring-accelerated", "use-curve25519", "use-chacha20poly1305", "use-sha2"] }
 tokio.workspace = true
-tokio-rustls.workspace = true
 tokio-util.workspace = true
 url.workspace = true
 

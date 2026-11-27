@@ -1,78 +1,132 @@
 use std::path::Path;
-use std::sync::Arc;
 
-use anyhow::{Result, ensure};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use snow::{Builder, HandshakeState, TransportState};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
-pub const NAME: &str = "mdm-helper.local";
+const PATTERN: &str = "Noise_IK_25519_ChaChaPoly_SHA256";
+pub const CHUNK: usize = 32 * 1024;
+const TAG: usize = 16;
 
 #[derive(Serialize, Deserialize)]
 pub struct Identity {
-    pub cert: Vec<u8>,
-    key: Vec<u8>,
+    pub public: [u8; 32],
+    private: [u8; 32],
+    pub legacy: Option<String>,
 }
 
-pub fn fingerprint(cert: &[u8]) -> String {
-    hex::encode(Sha256::digest(cert))
+pub fn fingerprint(public: &[u8]) -> String {
+    hex::encode(Sha256::digest(public))
 }
 
 impl Identity {
     pub fn load(dir: &Path) -> Result<Self> {
-        let path = dir.join("identity.json");
+        let path = dir.join("device.json");
         match std::fs::read(&path) {
-            Ok(data) => Ok(serde_json::from_slice(&data)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir_all(dir)?;
-                let key = rcgen::KeyPair::generate()?;
-                let params = rcgen::CertificateParams::new(vec![NAME.into()])?;
-                let identity = Self {
-                    cert: params.self_signed(&key)?.der().to_vec(),
-                    key: key.serialize_der(),
-                };
-                mdm_ipc::private_write(&path, &serde_json::to_vec(&identity)?)?;
-                Ok(identity)
-            }
-            Err(e) => Err(e.into()),
+            Ok(data) => return Ok(serde_json::from_slice(&data)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
-    }
-
-    fn key(&self) -> PrivateKeyDer<'static> {
-        PrivateKeyDer::Pkcs8(self.key.clone().into())
-    }
-
-    fn chain(&self) -> Vec<CertificateDer<'static>> {
-        vec![self.cert.clone().into()]
-    }
-
-    pub fn client(&self, peer: &[u8]) -> Result<ClientConfig> {
-        let mut roots = RootCertStore::empty();
-        roots.add(CertificateDer::from(peer))?;
-        Ok(ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .with_root_certificates(roots)
-        .with_client_auth_cert(self.chain(), self.key())?)
-    }
-
-    pub fn server(&self, approved: &[Vec<u8>]) -> Result<ServerConfig> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut roots = RootCertStore::empty();
-        for cert in approved {
-            roots.add(CertificateDer::from(cert.as_slice()))?;
+        // Keep previous explicit blocks when both computers upgrade from v1.
+        #[derive(Deserialize)]
+        struct OldIdentity {
+            cert: Vec<u8>,
         }
-        ensure!(!roots.is_empty());
-        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-            Arc::new(roots),
-            provider.clone(),
-        )
-        .build()?;
-        Ok(ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(self.chain(), self.key())?)
+        let legacy = match std::fs::read(dir.join("identity.json")) {
+            Ok(bytes) => Some(fingerprint(
+                &serde_json::from_slice::<OldIdentity>(&bytes)?.cert,
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let keys = Builder::new(PATTERN.parse()?).generate_keypair()?;
+        let identity = Self {
+            public: keys.public.as_slice().try_into()?,
+            private: keys.private.as_slice().try_into()?,
+            legacy,
+        };
+        std::fs::create_dir_all(dir)?;
+        mdm_ipc::private_write(&path, &serde_json::to_vec(&identity)?)?;
+        Ok(identity)
+    }
+
+    pub fn handshake(&self, peer: Option<&[u8]>) -> Result<HandshakeState> {
+        let builder = Builder::new(PATTERN.parse()?).local_private_key(&self.private)?;
+        Ok(match peer {
+            Some(key) => builder.remote_public_key(key)?.build_initiator()?,
+            None => builder.build_responder()?,
+        })
+    }
+}
+
+async fn read_frame(stream: &mut TcpStream, max: usize) -> Result<Vec<u8>> {
+    let n = usize::from(stream.read_u16().await?);
+    ensure!(n >= TAG && n <= max);
+    let mut data = vec![0; n];
+    stream.read_exact(&mut data).await?;
+    Ok(data)
+}
+
+async fn write_frame(stream: &mut TcpStream, data: &[u8]) -> Result<()> {
+    stream.write_u16(data.len().try_into()?).await?;
+    stream.write_all(data).await?;
+    Ok(())
+}
+
+pub struct Channel {
+    pub socket: TcpStream,
+    state: TransportState,
+}
+
+impl Channel {
+    pub async fn open(
+        mut socket: TcpStream,
+        mut hs: HandshakeState,
+        allowed: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<Self> {
+        socket.set_nodelay(true)?;
+        let mut reply = [0u8; 128];
+        if hs.is_initiator() {
+            let n = hs.write_message(&[], &mut reply)?;
+            write_frame(&mut socket, &reply[..n]).await?;
+        }
+        let frame = read_frame(&mut socket, reply.len()).await?;
+        ensure!(hs.read_message(&frame, &mut reply)? == 0);
+        ensure!(allowed(
+            hs.get_remote_static().context("missing device key")?
+        ));
+        if !hs.is_initiator() {
+            let n = hs.write_message(&[], &mut reply)?;
+            write_frame(&mut socket, &reply[..n]).await?;
+        }
+        Ok(Self {
+            socket,
+            state: hs.into_transport_mode()?,
+        })
+    }
+
+    pub async fn send(&mut self, message: &[u8]) -> Result<()> {
+        ensure!(message.len() <= CHUNK);
+        let mut frame = vec![0; message.len() + TAG];
+        let n = self.state.write_message(message, &mut frame)?;
+        write_frame(&mut self.socket, &frame[..n]).await
+    }
+
+    pub async fn receive(&mut self, max: usize) -> Result<Vec<u8>> {
+        ensure!(max <= CHUNK);
+        let frame = read_frame(&mut self.socket, max + TAG).await?;
+        let mut data = vec![0; frame.len() - TAG];
+        let n = self.state.read_message(&frame, &mut data)?;
+        data.truncate(n);
+        Ok(data)
+    }
+
+    pub fn peer(&self) -> &[u8] {
+        self.state
+            .get_remote_static()
+            .expect("IK authenticates both static keys")
     }
 }

@@ -63,7 +63,6 @@ impl PanelSize {
 
 /// A small entry dialog opened from a page.
 enum Sub {
-    Lan,
     /// Sites Logins → New / Edit: (row being edited, site/path, user, password).
     Login(Option<usize>, String, String, String),
     /// Connection → New / Edit exception: (row, server, number).
@@ -86,8 +85,6 @@ enum Sub {
     Dns(DnsEdit),
     /// Accounts → Add...: the service, a pasted token, and the sign-in running (#44).
     Account(AccountEdit),
-    /// Remote → Pair a device...: the code shown, until a device pairs or it is closed.
-    Pair,
     /// Archives → Archive passwords...: one password per line (#37).
     Passwords(String),
     /// Connection → Site rules... (#1778): the rules, and the one being edited.
@@ -354,11 +351,8 @@ pub struct OptionsDialog {
     adapters: Option<(std::time::Instant, Vec<mdm_engine::net::Adapter>)>,
     /// Proxy / Socks → Test (#1558): the answer, shared with its thread (None while it runs).
     proxy_test: Option<TestSlot>,
-    /// Remote (#141): the running remote control (its state, paired devices, pairing), the
-    /// port as typed, and the paired devices list's scroll and selection.
-    remote: Option<mdm_remote::Remote>,
     lan: Option<mdm_lan::Lan>,
-    port: String,
+    selected_route: Option<String>,
     /// Archives → Test archives ... up to {gb} GB (#1661): the number as typed.
     test_gb: String,
     /// Archives → Link grabber → Folders: {depth} levels deep (#1774): the number as typed.
@@ -404,12 +398,6 @@ impl OptionsDialog {
         self
     }
 
-    /// With the app's remote control (Remote: its state, devices and pairing).
-    pub fn with_remote(mut self, remote: Option<mdm_remote::Remote>) -> Self {
-        self.remote = remote;
-        self
-    }
-
     pub fn with_lan(mut self, lan: Option<mdm_lan::Lan>) -> Self {
         self.lan = lan;
         self
@@ -417,13 +405,6 @@ impl OptionsDialog {
 
     pub fn lan_config(&self) -> &mdm_lan::Config {
         &self.s.lan
-    }
-
-    /// With Remote → Pair a device... open (`/show options:pair`).
-    pub fn with_pairing(mut self) -> Self {
-        self.page = REMOTE_PAGE;
-        self.pair();
-        self
     }
 
     /// With General → Download panels → Edit... open (`/show options:panels`).
@@ -523,9 +504,8 @@ impl OptionsDialog {
             hatch_zip: crate::extractq::hatch_zip(),
             adapters: None,
             proxy_test: None,
-            remote: None,
             lan: None,
-            port: settings.remote_port.to_string(),
+            selected_route: None,
             test_gb: settings.test_archives_gb.to_string(),
             folder_depth: settings.grabber_depth.to_string(),
             device_rows: Default::default(),
@@ -649,7 +629,6 @@ impl OptionsDialog {
                 s.limits_mb = self.mb.parse().unwrap_or(s.limits_mb).max(1);
                 s.capture_min_kb = self.min_kb.parse().unwrap_or(0);
                 s.limits_hours = self.hours.parse().unwrap_or(s.limits_hours).max(1);
-                s.remote_port = self.remote_port();
                 s.test_archives_gb = self
                     .test_gb
                     .trim()
@@ -3551,590 +3530,185 @@ impl OptionsDialog {
 
     // ---- entry dialogs --------------------------------------------------------------------
 
-    /// The computer's adapters, read again every 2 s (Proxy / Socks' adapter, Remote's address).
-    fn adapters_now(&mut self) -> Vec<mdm_engine::net::Adapter> {
-        let stale = self
-            .adapters
-            .as_ref()
-            .is_none_or(|(at, _)| at.elapsed() >= std::time::Duration::from_secs(2));
-        if stale {
-            self.adapters = Some((std::time::Instant::now(), crate::netwatch::adapters()));
-        }
-        self.adapters
-            .as_ref()
-            .map(|(_, a)| a.clone())
-            .unwrap_or_default()
-    }
-
-    /// Remote's port as typed, or the one saved when it isn't a port MDM takes.
-    fn remote_port(&self) -> u16 {
-        self.port
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|p| *p >= 1024)
-            .unwrap_or(self.from.remote_port)
-    }
-
-    /// The remote control as this draft says (on, address, port).
-    fn remote_config(&self) -> mdm_remote::Config {
-        let mut s = self.s.clone();
-        s.remote_port = self.remote_port();
-        crate::remote::config(&s)
-    }
-
-    /// Remote → Pair a device...: the remote control starts as the page says (Cancel puts it
-    /// back as it was), a new code is shown.
-    fn pair(&mut self) {
-        let config = self.remote_config();
-        if let Some(r) = &self.remote {
-            r.apply(config);
-            r.start_pairing();
-        }
-        self.sub = Some(Sub::Pair);
-    }
-
-    /// Remote (#141, ours): phones and computers on the local network add and control
-    /// downloads from a page MDM serves, once paired with a code shown here.
     fn remote_page(&mut self, ui: &mut Ui, o: Pos2) {
         let p = ui.painter().clone();
-        // i18n: Options page title: control MDM from a phone or another computer on the local network
-        let title = crate::i18n::mark("Remote control");
+        let title = crate::i18n::mark("LAN cooperation");
         let w = winui::text_width_font(&p, winui::tahoma_bold(), title);
         header(ui, o, Icon::PageRemote, title, true, 406.0 - w, 61.0, 406.0);
-        let adapters = self.adapters_now();
         winui::checkbox_light(
             ui,
             o + vec2(21.0, 92.0),
-            &mut self.s.remote_on,
-            // i18n: Options → Remote check box (off by default)
-            "Let phones and computers on the local network control MDM",
-            true,
+            &mut self.s.lan.enabled,
+            "Discover and help other MDM computers",
+            self.lan.is_some(),
         );
-        let on = self.s.remote_on;
-        let color = if on { LIGHT_TEXT() } else { LIGHT_DISABLED() };
-        text(
-            &p,
-            o.x + 21.0,
-            o.y + 131.0,
-            // i18n: Options → Remote: label before the choice of the address MDM listens on
-            crate::i18n::t("Listen on:"),
-            color,
-        );
-        let chosen = self.s.remote_listen.trim().to_owned();
-        let mut values = vec![String::new(), mdm_remote::addrs::THIS_COMPUTER.to_owned()];
-        let mut labels = vec![
-            // i18n: Options → Remote → Listen on: the default: each of the computer's private local network addresses (never one the internet reaches)
-            crate::i18n::t("Every local network address").to_owned(),
-            // i18n: Options → Remote → Listen on: only programs on this computer can connect (127.0.0.1)
-            crate::i18n::t("This computer only (127.0.0.1)").to_owned(),
-        ];
-        for a in &adapters {
-            for ip in
-                a.v4.iter()
-                    .map(|v| v.to_string())
-                    .chain(a.v6.iter().map(|v| v.to_string()))
-            {
-                labels.push(format!("{} \u{2014} {ip}", a.name));
-                values.push(ip);
-            }
-        }
-        if !values.contains(&chosen) {
-            labels.push(crate::i18n::fmt(
-                crate::i18n::t("{adapter} (not connected)"),
-                &[("adapter", &chosen)],
-            ));
-            values.push(chosen.clone());
-        }
-        let at = values.iter().position(|v| *v == chosen).unwrap_or(0);
-        let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
-        if let Some(i) = winui::combo_light(
-            ui,
-            r(o, 130.0, 118.0, 278.0, 21.0),
-            &shown,
-            at,
-            on,
-            "opt-remote-at",
-        ) {
-            self.s.remote_listen = values[i].clone();
-        }
-        // i18n: Options → Remote: label before the port number box
-        text(&p, o.x + 21.0, o.y + 159.0, crate::i18n::t("Port:"), color);
-        winui::spin_box(
-            ui,
-            r(o, 130.0, 146.0, 80.0, 21.0),
-            &mut self.port,
-            1024,
-            65535,
-            on,
-            "opt-remote-port",
-        );
-        // What it does now: as saved, or what OK changes.
-        group(ui, o, 16.0, 178.0, 392.0, 96.0, "Status");
-        let running = self.remote.as_ref().map(|r| r.status());
-        let urls = self.remote.as_ref().map(|r| r.urls()).unwrap_or_default();
-        let changed = self.remote_config() != crate::remote::config(&self.from);
-        use mdm_remote::Status;
-        let (line, ok) = match &running {
-            _ if changed => (
-                // i18n: Options → Remote → Status: the settings were changed; they apply on OK
-                crate::i18n::t("The changes apply when you click OK.").to_owned(),
-                true,
-            ),
-            None | Some(Status::Off) => (
-                // i18n: Options → Remote → Status: the remote control is off
-                crate::i18n::t("Off: nothing on the network can reach MDM.").to_owned(),
-                true,
-            ),
-            Some(Status::Listening(_)) => (
-                // i18n: Options → Remote → Status: on; the address follows in a box below
-                crate::i18n::t("On. On the phone, open this address:").to_owned(),
-                true,
-            ),
-            Some(Status::NoAddress) => (
-                // i18n: Options → Remote → Status: on, but the computer has no local network address now
-                crate::i18n::t("No local network now: it starts when the computer joins one.")
-                    .to_owned(),
-                false,
-            ),
-            Some(Status::PortInUse(port)) => (
-                crate::i18n::fmt(
-                    // i18n: Options → Remote → Status: another program uses the port; {port} = its number
-                    crate::i18n::t("Port {port} is used by another program: choose another."),
-                    &[("port", &port.to_string())],
-                ),
-                false,
-            ),
-            Some(Status::Failed(e)) => (
-                crate::i18n::fmt(
-                    // i18n: Options → Remote → Status: it could not start; {error} = the system's reason
-                    crate::i18n::t("It could not start: {error}"),
-                    &[("error", e)],
-                ),
-                false,
-            ),
-        };
-        let ink = if ok {
-            LIGHT_TEXT()
+        let status = if self.s.lan.enabled {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+            self.lan
+                .as_ref()
+                .map(|lan| lan.snapshot())
+                .unwrap_or_default()
         } else {
-            crate::theme::colors().error_strong
+            Default::default()
         };
-        let (rect, cut) = winui::label_into(
-            &p,
-            o.x + 30.0,
-            o.y + 207.0,
-            &line,
-            ink,
-            o.x + 400.0,
-            o.x + 30.0,
-        );
-        if cut {
-            winui::full_on_hover(ui, rect, "opt-remote-state", &line);
-        }
-        if !changed && let Some(first) = urls.first() {
-            readonly_ltr(ui, r(o, 30.0, 215.0, 364.0, 21.0), first);
-        }
-        if let Some(fp) = self.remote.as_ref().and_then(|r| r.fingerprint()) {
-            let label = crate::i18n::fmt(
-                // i18n: Options → Remote → Status: the certificate's fingerprint, which the phone's browser shows when it warns about it; {fingerprint} = hex digits
-                crate::i18n::t("Certificate (SHA-256): {fingerprint}"),
-                &[("fingerprint", &crate::i18n::ltr(&fp))],
-            );
-            let (rect, cut) = winui::label_into(
-                &p,
-                o.x + 30.0,
-                o.y + 260.0,
-                &label,
-                LIGHT_TEXT(),
-                o.x + 400.0,
-                o.x + 30.0,
-            );
-            if cut {
-                winui::full_on_hover(ui, rect, "opt-remote-cert", &label);
-            }
-        }
-        // The paired devices.
+        self.lan_lists(ui, o, status);
+    }
+
+    fn lan_lists(&mut self, ui: &mut Ui, o: Pos2, status: mdm_lan::Snapshot) {
+        let p = ui.painter().clone();
         text(
             &p,
             o.x + 21.0,
-            o.y + 296.0,
-            // i18n: Options → Remote: label above the list of paired phones and computers
-            crate::i18n::t("Paired devices:"),
+            o.y + 124.0,
+            crate::i18n::t("Local subnets to share"),
             LIGHT_TEXT(),
         );
-        let devices = self
-            .remote
-            .as_ref()
-            .map(|r| r.devices())
-            .unwrap_or_default();
-        let when = |secs: i64| {
-            crate::clock::local_at(secs)
-                .map(|t| crate::regional::short_date_time(t.naive_local()))
-                .unwrap_or_default()
-        };
-        let rows: Vec<Vec<String>> = devices
+        let area = r(o, 16.0, 133.0, 392.0, 82.0);
+        list_frame(&p, area);
+        let mut subnet_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area.shrink(4.0))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        if self.s.lan.enabled {
+            // Include saved offline networks so their permission can still be revoked.
+            let subnets: std::collections::BTreeSet<_> = status
+                .local_networks
+                .keys()
+                .chain(&self.s.lan.networks)
+                .copied()
+                .collect();
+            egui::ScrollArea::vertical()
+                .id_salt("lan-local-subnets")
+                .show(&mut subnet_ui, |ui| {
+                    for subnet in subnets {
+                        let ips = status
+                            .local_networks
+                            .get(&subnet)
+                            .map(|v| {
+                                v.iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or_else(|| crate::i18n::t("Offline").to_owned());
+                        let mut open = self.s.lan.networks.contains(&subnet);
+                        if ui
+                            .push_id(subnet.to_string(), |ui| {
+                                ui.checkbox(&mut open, format!("{subnet}  ({ips})"))
+                            })
+                            .inner
+                            .changed()
+                        {
+                            if open {
+                                self.s.lan.networks.insert(subnet);
+                            } else {
+                                self.s.lan.networks.remove(&subnet);
+                            }
+                        }
+                    }
+                });
+        }
+        let rows: Vec<_> = status
+            .rows
             .iter()
-            .map(|d| vec![d.name.clone(), when(d.added), when(d.seen)])
+            .map(|row| {
+                let state = if !row.enabled {
+                    crate::i18n::t("Disabled")
+                } else if row.busy {
+                    crate::i18n::t("Busy")
+                } else {
+                    crate::i18n::t("Available")
+                };
+                vec![
+                    row.name.clone(),
+                    format!("{}/{}", row.network, row.prefix),
+                    row.address.to_string(),
+                    state.to_owned(),
+                ]
+            })
             .collect();
-        // Named for screen readers by its caption above (#1407).
-        self.device_rows.name = crate::i18n::t("Paired devices:");
-        let (_, del_key) = report(
+        self.device_rows.name = crate::i18n::t("Discovered computers");
+        text(
+            &p,
+            o.x + 21.0,
+            o.y + 238.0,
+            self.device_rows.name,
+            LIGHT_TEXT(),
+        );
+        // Rediscovery can reorder the table between a row click and a button click.
+        self.device_rows.selected = status
+            .rows
+            .iter()
+            .position(|r| Some(&r.key) == self.selected_route.as_ref());
+        report(
             ui,
             o,
-            r(o, 16.0, 302.0, 392.0, 88.0),
+            r(o, 16.0, 246.0, 392.0, 143.0),
             &[
-                // i18n: column title: a paired phone's or computer's name
-                (crate::i18n::mark("Device"), 120.0),
-                // i18n: column title: when the device was paired
-                (crate::i18n::mark("Paired"), 256.0),
-                // i18n: column title: when the device last reached MDM
-                (crate::i18n::mark("Last seen"), 392.0),
+                (crate::i18n::mark("Device"), 111.0),
+                (crate::i18n::mark("Subnet"), 227.0),
+                (crate::i18n::mark("IP address"), 333.0),
+                (crate::i18n::mark("Status"), 408.0),
             ],
             &rows,
             &mut self.device_rows,
             false,
-            "opt-remote-devices",
+            "opt-lan-routes",
         );
-        let sel = self.device_rows.selected.filter(|i| *i < rows.len());
-        let pair_kind = if on {
+        let selected = self.device_rows.selected.and_then(|i| status.rows.get(i));
+        self.selected_route = selected.map(|row| row.key.clone());
+        let label = if selected.is_some_and(|r| !r.enabled) {
+            crate::i18n::mark("Enable connection")
+        } else {
+            crate::i18n::mark("Disable connection")
+        };
+        let kind = if selected.is_some() {
             ButtonKind::Normal
         } else {
             ButtonKind::Disabled
         };
-        let pair = winui::why_disabled(
-            winui::button_light(
-                ui,
-                r(o, 16.0, 398.0, 130.0, 21.0),
-                // i18n: Options → Remote button: shows a code (and a QR code) that pairs a phone
-                "Pair a device...",
-                pair_kind,
-                false,
-            ),
-            !on,
-            // i18n: why Options → Remote → Pair a device... is greyed
-            "Turn on the remote control first.",
-        )
-        .clicked();
-        let remove_kind = if sel.is_some() {
-            ButtonKind::Normal
-        } else {
-            ButtonKind::Disabled
-        };
-        let remove = winui::button_light(
-            ui,
-            r(o, 154.0, 398.0, 90.0, 21.0),
-            "Remove",
-            remove_kind,
-            false,
-        )
-        .clicked()
-            || del_key;
-        if pair && on {
-            self.pair();
+        if winui::button_light(ui, r(o, 16.0, 397.0, 132.0, 23.0), label, kind, false).clicked()
+            && let Some(row) = selected
+        {
+            self.s.lan.peers.insert(row.key.clone(), !row.enabled);
         }
-        if self.lan.is_some()
-            && winui::button_light(
-                ui,
-                r(o, 252.0, 398.0, 152.0, 21.0),
-                "LAN cooperation",
-                ButtonKind::Normal,
-                false,
+        let message = if !status.error.is_empty() {
+            status.error
+        } else if self.s.lan.enabled && status.local_networks.is_empty() {
+            crate::i18n::t("No local IPv4 subnets are available.").to_owned()
+        } else if self.s.lan.enabled
+            && !status
+                .local_networks
+                .keys()
+                .any(|n| self.s.lan.networks.contains(n))
+        {
+            crate::i18n::t("Select a local subnet to start discovering computers.").to_owned()
+        } else if let Some(peer) = &status.helping {
+            crate::i18n::fmt(
+                crate::i18n::t("Helping {peer} download a file."),
+                &[("peer", peer)],
             )
-            .clicked()
-        {
-            self.sub = Some(Sub::Lan);
-        }
-        // Unpaired at once (not on OK): a lost phone is refused from its next request on.
-        if remove
-            && let (Some(i), Some(r)) = (sel, &self.remote)
-            && let Some(d) = devices.get(i)
-        {
-            r.remove(&d.id);
-            self.device_rows.selected = None;
-        }
+        } else if status.local_busy {
+            crate::i18n::t("Helping is paused while local downloads or network limits are active.")
+                .to_owned()
+        } else if self.s.lan.enabled && rows.is_empty() {
+            crate::i18n::t("Looking for computers on the local network…").to_owned()
+        } else {
+            String::new()
+        };
         winui::paragraph_until(
             ui,
             &p,
             o.x + 21.0,
-            o.y + 438.0,
-            // i18n: Options → Remote, at the bottom of the page
-            crate::i18n::t(
-                "Only paired devices see or change anything. The first time, the phone's browser warns about MDM's own certificate: its fingerprint is the one above.",
-            ),
+            o.y + 445.0,
+            &message,
             LIGHT_TEXT(),
             o.x + 406.0,
             o.y + 474.0,
             13.0,
         );
-    }
-
-    fn lan_window(&mut self, ctx: &egui::Context) -> bool {
-        let Some(lan) = &self.lan else {
-            return false;
-        };
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
-        let status = lan.snapshot();
-        let out = window(
-            ctx,
-            "opt-lan",
-            "LAN cooperation",
-            [510.0, 420.0],
-            false,
-            LIGHT_BG(),
-            |ui, o| {
-                let mut ui_body = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(r(o, 12.0, 12.0, 486.0, 362.0))
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                ui_body.checkbox(
-                    &mut self.s.lan.enabled,
-                    crate::i18n::t("Discover and help other MDM computers"),
-                );
-                ui_body.label(crate::i18n::t("Changes take effect immediately. Approve each computer on both ends after comparing its fingerprint."));
-                if self.s.lan.enabled {
-                    if !status.fingerprint.is_empty() {
-                        ui_body.label(crate::i18n::t("This computer's fingerprint"));
-                        ui_body.monospace(&status.fingerprint);
-                    }
-                    if let Some(peer) = &status.helping {
-                        ui_body.label(crate::i18n::fmt(
-                            crate::i18n::t("Helping {peer} download a file."),
-                            &[("peer", peer)],
-                        ));
-                    } else if status.local_busy {
-                        ui_body.label(crate::i18n::t(
-                            "Helping is paused while local downloads or network limits are active.",
-                        ));
-                    }
-                    if !status.error.is_empty() {
-                        ui_body.label(&status.error);
-                    }
-                    if status.rows.is_empty() && status.error.is_empty() {
-                        ui_body.label(crate::i18n::t(
-                            "Looking for computers on the local network…",
-                        ));
-                    }
-                    egui::ScrollArea::vertical()
-                        .max_height(ui_body.available_height())
-                        .show(&mut ui_body, |ui| {
-                            let mut subnet = None;
-                            for row in &status.rows {
-                                if subnet != Some((row.network, row.prefix)) {
-                                    subnet = Some((row.network, row.prefix));
-                                    ui.separator();
-                                    ui.strong(format!("{}/{}", row.network, row.prefix));
-                                }
-                                let decision = self.s.lan.peers.get(&row.id).copied();
-                                ui.push_id((&row.id, row.address), |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(format!("{}  {}", row.name, row.address));
-                                        ui.label(if row.busy {
-                                            crate::i18n::t("Busy")
-                                        } else {
-                                            crate::i18n::t("Available")
-                                        });
-                                    });
-                                    ui.monospace(&row.id);
-                                    ui.horizontal(|ui| {
-                                        ui.label(match decision {
-                                            Some(true) => crate::i18n::t("Approved"),
-                                            Some(false) => crate::i18n::t("Disabled"),
-                                            None => crate::i18n::t("Awaiting approval"),
-                                        });
-                                        if decision != Some(true)
-                                            && ui.button(crate::i18n::t("Approve")).clicked()
-                                        {
-                                            self.s.lan.peers.insert(row.id.clone(), true);
-                                        }
-                                        if decision != Some(false)
-                                            && ui.button(crate::i18n::t("Disable")).clicked()
-                                        {
-                                            self.s.lan.peers.insert(row.id.clone(), false);
-                                        }
-                                    });
-                                });
-                            }
-                        });
-                }
-                if winui::button_light(
-                    ui,
-                    r(o, 424.0, 385.0, 73.0, 22.0),
-                    "Close",
-                    ButtonKind::Default,
-                    false,
-                )
-                .clicked()
-                    || winui::escape_pressed(ui)
-                {
-                    Outcome::Closed
-                } else {
-                    Outcome::<()>::Open
-                }
-            },
-        );
-        matches!(out, Outcome::Open)
-    }
-
-    /// Remote → Pair a device...: the address (and a QR code of it), the code, and the device
-    /// once it paired. False when it closes.
-    fn pair_window(&mut self, ctx: &egui::Context) -> bool {
-        let Some(remote) = self.remote.clone() else {
-            return false;
-        };
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        let out = window(
-            ctx,
-            "opt-pair",
-            // i18n: window title: Options → Remote → Pair a device...
-            "Pair a device",
-            [360.0, 420.0],
-            false,
-            LIGHT_BG(),
-            |ui, o| {
-                let p = ui.painter().clone();
-                let urls = remote.urls();
-                let (shown, paired) = remote.pairing();
-                let close_label = if paired.is_some() {
-                    // i18n: button: close the window (the device is paired)
-                    "Done"
-                } else {
-                    "Close"
-                };
-                let close = winui::button_light(
-                    ui,
-                    r(o, 274.0, 387.0, 73.0, 21.0),
-                    close_label,
-                    ButtonKind::Default,
-                    false,
-                )
-                .clicked();
-                let Some(url) = urls.first() else {
-                    winui::paragraph(
-                        &p,
-                        o.x + 14.0,
-                        o.y + 30.0,
-                        // i18n: Options → Remote → Pair a device: the remote control isn't listening (no network, port taken): the Remote page says why
-                        crate::i18n::t(
-                            "MDM can't be reached on the network now: Options → Remote says why.",
-                        ),
-                        crate::theme::colors().error_strong,
-                        o.x + 346.0,
-                        14.0,
-                    );
-                    return if close || winui::escape_pressed(ui) {
-                        Outcome::Closed
-                    } else {
-                        Outcome::Open
-                    };
-                };
-                if let Some(name) = &paired {
-                    let line = crate::i18n::fmt(
-                        // i18n: Options → Remote → Pair a device: done; {device} = the name it was given
-                        crate::i18n::t("{device} is paired. It can control MDM now."),
-                        &[("device", &crate::i18n::isolate(name))],
-                    );
-                    winui::paragraph(
-                        &p,
-                        o.x + 14.0,
-                        o.y + 30.0,
-                        &line,
-                        LIGHT_TEXT(),
-                        o.x + 346.0,
-                        14.0,
-                    );
-                    return if close || winui::escape_pressed(ui) || winui::enter_pressed(ui) {
-                        Outcome::Done(())
-                    } else {
-                        Outcome::Open
-                    };
-                }
-                winui::paragraph(
-                    &p,
-                    o.x + 14.0,
-                    o.y + 24.0,
-                    // i18n: Options → Remote → Pair a device: how to pair
-                    crate::i18n::t(
-                        "On the phone, scan this code with the camera, or open the address and enter the code.",
-                    ),
-                    LIGHT_TEXT(),
-                    o.x + 346.0,
-                    14.0,
-                );
-                let link = match &shown {
-                    Some((code, _)) => format!("{url}#pair={code}"),
-                    None => url.clone(),
-                };
-                crate::remote::paint_qr(&p, r(o, 90.0, 56.0, 180.0, 180.0), &link);
-                readonly_ltr(ui, r(o, 14.0, 246.0, 332.0, 21.0), url);
-                match &shown {
-                    Some((code, left)) => {
-                        text(
-                            &p,
-                            o.x + 14.0,
-                            o.y + 300.0,
-                            // i18n: Options → Remote → Pair a device: label before the 8-digit code
-                            crate::i18n::t("Code:"),
-                            LIGHT_TEXT(),
-                        );
-                        let big = egui::FontId::new(26.0, winui::tahoma_bold().family);
-                        winui::text_font(
-                            &p,
-                            big,
-                            o.x + 80.0,
-                            o.y + 304.0,
-                            &crate::i18n::ltr(&format!("{} {}", &code[..4], &code[4..])),
-                            LIGHT_TEXT(),
-                        );
-                        let secs = left.as_secs();
-                        let line = crate::i18n::fmt(
-                            // i18n: Options → Remote → Pair a device: how long the code stays valid; {time} = minutes:seconds ("9:58")
-                            crate::i18n::t("Waiting for the device. The code works for {time}."),
-                            &[("time", &format!("{}:{:02}", secs / 60, secs % 60))],
-                        );
-                        winui::paragraph(
-                            &p,
-                            o.x + 14.0,
-                            o.y + 336.0,
-                            &line,
-                            LIGHT_TEXT(),
-                            o.x + 346.0,
-                            14.0,
-                        );
-                    }
-                    None => {
-                        winui::paragraph(
-                            &p,
-                            o.x + 14.0,
-                            o.y + 300.0,
-                            // i18n: Options → Remote → Pair a device: the code ran out (10 minutes, or 5 wrong tries)
-                            crate::i18n::t("This code can't be used any more."),
-                            crate::theme::colors().error_strong,
-                            o.x + 346.0,
-                            14.0,
-                        );
-                        if winui::button_light(
-                            ui,
-                            r(o, 14.0, 318.0, 100.0, 21.0),
-                            // i18n: Options → Remote → Pair a device: button: show a new code
-                            "New code",
-                            ButtonKind::Normal,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            remote.start_pairing();
-                        }
-                    }
-                }
-                if close || winui::escape_pressed(ui) {
-                    Outcome::Closed
-                } else {
-                    Outcome::Open
-                }
-            },
-        );
-        matches!(out, Outcome::Open)
     }
 
     /// Connection → Site rules... (#1778): the list (New, Edit, Delete, Up, Down; OK keeps it),
@@ -4427,18 +4001,6 @@ impl OptionsDialog {
     fn sub_dialog(&mut self, ctx: &egui::Context) {
         let Some(sub) = self.sub.take() else { return };
         match sub {
-            Sub::Lan => {
-                if self.lan_window(ctx) {
-                    self.sub = Some(Sub::Lan);
-                }
-            }
-            Sub::Pair => {
-                if self.pair_window(ctx) {
-                    self.sub = Some(Sub::Pair);
-                } else if let Some(r) = &self.remote {
-                    r.stop_pairing();
-                }
-            }
             Sub::Login(row, mut site, mut user, mut pass) => {
                 let title = if row.is_some() {
                     crate::i18n::mark("Edit login")
@@ -6386,18 +5948,6 @@ fn readonly(ui: &mut Ui, rc: Rect, value: &str) {
     );
 }
 
-/// [`readonly`] for an address: left to right in every language.
-fn readonly_ltr(ui: &mut Ui, rc: Rect, value: &str) {
-    winui::readonly_field(
-        ui,
-        rc,
-        value,
-        LIGHT_PAGE(),
-        true,
-        ("options", rc.left() as i32, rc.top() as i32),
-    );
-}
-
 /// A password edit (characters shown as bullets): the shared one, on the tab page.
 fn password(ui: &mut Ui, rc: Rect, value: &mut String, enabled: bool) {
     winui::password_light_on(ui, rc, value, enabled, LIGHT_PAGE());
@@ -6499,6 +6049,78 @@ fn snooze_line(ui: &mut Ui, p: &egui::Painter, o: Pos2, until: crate::finish::Un
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn choosing_a_local_subnet_and_blocking_one_device_connection() {
+        let fast = mdm_lan::Subnet {
+            network: "10.22.0.0".parse().unwrap(),
+            prefix: 16,
+        };
+        let slow = mdm_lan::Subnet {
+            network: "10.6.0.0".parse().unwrap(),
+            prefix: 16,
+        };
+        let settings = Settings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut dialog = OptionsDialog::new(&settings, dir.path(), Vec::new());
+        dialog.s.lan.enabled = true;
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        winui::install_fonts(&mut fonts, None);
+        ctx.set_fonts(fonts);
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(430.0, 510.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let status = mdm_lan::Snapshot {
+                    local_networks: [
+                        (fast, vec!["10.22.0.1".parse().unwrap()]),
+                        (slow, vec!["10.6.0.1".parse().unwrap()]),
+                    ]
+                    .into(),
+                    rows: if dialog.s.lan.networks.contains(&fast) {
+                        vec![mdm_lan::Row {
+                            key: "device@10.22.0.0/16".into(),
+                            enabled: true,
+                            name: "MDM-B".into(),
+                            network: fast.network,
+                            prefix: fast.prefix,
+                            address: "10.22.0.2".parse().unwrap(),
+                            busy: false,
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                };
+                dialog.lan_lists(ui, Pos2::ZERO, status);
+            });
+            out.textures_delta.clear();
+        };
+        frame(Vec::new());
+        let mut click = |pos: Pos2| {
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+        };
+        click(pos2(32.0, 167.0)); // Second local subnet, 10.22/16
+        click(pos2(50.0, 279.0)); // The discovered device
+        click(pos2(54.0, 407.0)); // Disable connection
+        assert_eq!(dialog.s.lan.networks, [fast].into());
+        assert_eq!(dialog.s.lan.peers.get("device@10.22.0.0/16"), Some(&false));
+    }
 
     /// #1778: Site rules shows each rule with its exception's number, then the exceptions no
     /// rule has; written back, a rule that only sets a number is an exception alone, and the

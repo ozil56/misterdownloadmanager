@@ -147,7 +147,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         &ctx,
         rt.handle().clone(),
         commands,
-        sink,
+        Some(sink),
         loaded,
         crate::Start::Shown,
     )

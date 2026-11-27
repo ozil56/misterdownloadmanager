@@ -67,9 +67,9 @@ const PAGE: &[&str] = &[
     crate::i18n::mark("Forget this device"),
     // i18n: remote control page (on a phone): title of the pairing screen
     crate::i18n::mark("Pair with Mister Download Manager"),
-    // i18n: remote control page (on a phone): how to pair; "Options", "Remote" and "Pair a device" are MDM's dialog, tab and button
+    // i18n: headless remote control page: where to get the pairing code
     crate::i18n::mark(
-        "On the computer, open Options, then Remote, and click Pair a device. Enter the code it shows.",
+        "Enter the code from the server log or run misterdownloadmanager-cli pair on the server.",
     ),
     // i18n: remote control page (on a phone): label of the pairing code's box (8 digits)
     crate::i18n::mark("Code"),
@@ -193,38 +193,6 @@ pub fn page_texts(langs: &str) -> mdm_remote::PageTexts {
         lang: i.code(lang).to_owned(),
         rtl: i.rtl(lang),
         texts,
-    }
-}
-
-/// A QR code of `text` (black on white, whatever the theme: phones' cameras read it so) in the
-/// middle of `rect`, with its quiet zone, in whole pixels.
-pub fn paint_qr(p: &egui::Painter, rect: egui::Rect, text: &str) {
-    use egui::{Color32, Rect, vec2};
-    let Ok(qr) = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium) else {
-        return;
-    };
-    let n = qr.size();
-    let quiet = 3;
-    let cells = (n + 2 * quiet) as f32;
-    let cell = (rect.width().min(rect.height()) / cells).floor().max(1.0);
-    let side = cell * cells;
-    let origin = (rect.center() - vec2(side / 2.0, side / 2.0)).round();
-    p.rect_filled(
-        Rect::from_min_size(origin, vec2(side, side)),
-        0.0,
-        Color32::WHITE,
-    );
-    for y in 0..n {
-        for x in 0..n {
-            if qr.get_module(x, y) {
-                let at = origin + vec2((x + quiet) as f32 * cell, (y + quiet) as f32 * cell);
-                p.rect_filled(
-                    Rect::from_min_size(at, vec2(cell, cell)),
-                    0.0,
-                    Color32::BLACK,
-                );
-            }
-        }
     }
 }
 

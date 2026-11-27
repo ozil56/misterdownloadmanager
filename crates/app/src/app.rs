@@ -2130,7 +2130,7 @@ impl App {
         ctx: &egui::Context,
         rt: tokio::runtime::Handle,
         commands: std::sync::mpsc::Receiver<ipc::Incoming>,
-        sink: ipc::Sink,
+        headless_sink: Option<ipc::Sink>,
         loaded: store::Loaded,
         start: crate::Start,
     ) -> Self {
@@ -2195,8 +2195,8 @@ impl App {
         crate::extension::repair_at_start();
         // The categories, for code that only has a `Category` (the list's own below too).
         settings.publish_categories();
-        // The remote control (#141): off unless Options → Remote turned it on.
-        let remote = crate::remote::start(&rt, sink, &settings);
+        let desktop = headless_sink.is_none();
+        let remote = headless_sink.and_then(|sink| crate::remote::start(&rt, sink, &settings));
         // Started with the session where a window can't be hidden (Wayland, #226): minimized.
         if start == crate::Start::Minimized {
             tracing::info!("started with the session: minimized (a window can't be hidden here)");
@@ -2220,9 +2220,7 @@ impl App {
         // Moves MDM's end cut short (#1739): settled by their files, beside the window.
         app.settle_moves();
         app.remote = remote;
-        if !app.headless
-            && let Some(dir) = mdm_ipc::data_dir()
-        {
+        if desktop && let Some(dir) = mdm_ipc::data_dir() {
             let repaint = ctx.clone();
             let lan = mdm_lan::Lan::new(
                 app.rt.clone(),
@@ -4010,10 +4008,6 @@ impl App {
                 // A window over a page (screenshots, #192): options:test, options:account,
                 // options:progress.
                 self.options = self.options.take().map(|o| o.with_window(tab));
-                // Remote → Pair a device... (the docs' screenshots, #141).
-                if tab == "pair" {
-                    self.options = self.options.take().map(|o| o.with_pairing());
-                }
             }
             _ => {}
         }
@@ -8199,7 +8193,7 @@ impl App {
             return self.pair_answer();
         }
         if cmd.remote {
-            if !self.settings.remote_on {
+            if self.remote.is_none() || !self.settings.remote_on {
                 return line(&ErrorAnswer {
                     error: "the remote control is off".into(),
                     code: Some("remote-off".into()),
@@ -9579,7 +9573,6 @@ impl App {
                             &self.downloads,
                             self.host_limits.learned(),
                         )
-                        .with_remote(self.remote.clone())
                         .with_lan(self.lan.clone()),
                     );
                 } else {
@@ -14457,12 +14450,7 @@ impl App {
             match d.show(ctx, &self.downloads) {
                 Outcome::Open => {}
                 Outcome::Closed => {
-                    // Cancel: categories the dialog added, changed or restored are undone, and
-                    // the remote control listens as before Pair a device... moved it.
                     self.settings.publish_categories();
-                    if let Some(r) = &self.remote {
-                        r.apply(crate::remote::config(&self.settings));
-                    }
                     self.options = None;
                 }
                 Outcome::Done(new) => {
@@ -14472,7 +14460,7 @@ impl App {
                 }
             }
         }
-        // The separate LAN window applies and saves consent as soon as a button is clicked.
+        // The Remote tab applies participation and route changes immediately.
         if let Some(config) = self.options.as_ref().map(|d| d.lan_config())
             && *config != self.settings.lan
         {

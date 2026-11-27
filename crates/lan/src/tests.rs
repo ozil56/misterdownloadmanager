@@ -11,13 +11,14 @@ pub(super) fn session(identity: Arc<Identity>, peers: &[Arc<Identity>]) -> Sessi
         ..Default::default()
     };
     for peer in peers {
-        let id = fingerprint(&peer.cert);
-        book.decisions.insert(id.clone(), true);
+        let id = fingerprint(&peer.public);
+        let key = route_key(&id, Ipv4Addr::LOCALHOST, 8);
         book.peers.insert(
             id,
             Peer {
                 name: "helper".into(),
-                cert: peer.cert.clone(),
+                public: peer.public,
+                legacy: None,
                 routes: vec![Endpoint {
                     local: Ipv4Addr::LOCALHOST,
                     socket: SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT),
@@ -25,10 +26,12 @@ pub(super) fn session(identity: Arc<Identity>, peers: &[Arc<Identity>]) -> Sessi
                     prefix: 8,
                     seen: Instant::now(),
                     busy: false,
+                    enabled: true,
+                    key,
+                    cancel: CancellationToken::new(),
+                    retry: None,
                 }],
                 slot: Arc::new(Semaphore::new(1)),
-                cancel: CancellationToken::new(),
-                retry: None,
             },
         );
     }
@@ -37,6 +40,7 @@ pub(super) fn session(identity: Arc<Identity>, peers: &[Arc<Identity>]) -> Sessi
         rate: Arc::new(mdm_engine::limiter::Limiter::new(None)),
         book: Mutex::new(book),
         cancel: CancellationToken::new(),
+        changed: Default::default(),
         connections: Arc::new(Semaphore::new(4)),
         wake: Arc::new(|| {}),
     }
@@ -100,7 +104,7 @@ async fn transfer(
             helper,
             id,
             stream,
-            helper.approved_at(Ipv4Addr::LOCALHOST),
+            helper.accepts_at(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST),
             |job, limit| async move { protocol::download_at(&job, &[origin], &limit).await },
         )
         .await
@@ -111,7 +115,7 @@ async fn transfer(
 }
 
 #[tokio::test]
-async fn two_tls_helpers_fetch_disjoint_http_ranges_and_can_reverse_roles() {
+async fn two_helpers_fetch_disjoint_http_ranges_and_can_reverse_roles() {
     let (a, b, c) = (identity(), identity(), identity());
     let sa = session(a.clone(), &[b.clone(), c.clone()]);
     let sb = session(b.clone(), std::slice::from_ref(&a));
@@ -119,7 +123,7 @@ async fn two_tls_helpers_fetch_disjoint_http_ranges_and_can_reverse_roles() {
     let (_, first) = sa.reserve().unwrap();
     let (_, second) = sa.reserve().unwrap();
     assert!(sa.reserve().is_none());
-    let (mut lb, mut lc) = if first.id == fingerprint(&b.cert) {
+    let (mut lb, mut lc) = if first.id == fingerprint(&b.public) {
         (first, second)
     } else {
         (second, first)
@@ -144,11 +148,16 @@ async fn two_tls_helpers_fetch_disjoint_http_ranges_and_can_reverse_roles() {
 fn racing_coordinators_local_work_and_revocation() {
     let (a, b, c) = (identity(), identity(), identity());
     let helper = session(b, &[a.clone(), c.clone()]);
-    let (a, c) = (fingerprint(&a.cert), fingerprint(&c.cert));
+    let (a, c) = (fingerprint(&a.public), fingerprint(&c.public));
     let barrier = std::sync::Barrier::new(2);
     let compete = |id: &str| {
         barrier.wait();
-        let slot = helper.admit(id, "origin.example");
+        let slot = helper.admit(
+            id,
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST,
+            "origin.example",
+        );
         barrier.wait();
         usize::from(slot.is_some())
     };
@@ -156,21 +165,67 @@ fn racing_coordinators_local_work_and_revocation() {
         let second = scope.spawn(|| compete(&c));
         assert_eq!(compete(&a) + second.join().unwrap(), 1);
     });
-    let active = helper.admit(&a, "origin.example").unwrap();
-    assert!(helper.admit(&c, "origin.example").is_none());
+    let active = helper
+        .admit(
+            &a,
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST,
+            "origin.example",
+        )
+        .unwrap();
+    assert!(
+        helper
+            .admit(
+                &c,
+                Ipv4Addr::LOCALHOST,
+                Ipv4Addr::LOCALHOST,
+                "origin.example"
+            )
+            .is_none()
+    );
     helper.book.lock().unwrap().set_busy(true);
     assert!(active.stop.is_cancelled());
     drop(active);
-    assert!(helper.admit(&c, "origin.example").is_none());
+    assert!(
+        helper
+            .admit(
+                &c,
+                Ipv4Addr::LOCALHOST,
+                Ipv4Addr::LOCALHOST,
+                "origin.example"
+            )
+            .is_none()
+    );
     helper.book.lock().unwrap().set_busy(false);
-    assert!(helper.admit(&c, "origin.example").is_some());
+    assert!(
+        helper
+            .admit(
+                &c,
+                Ipv4Addr::LOCALHOST,
+                Ipv4Addr::LOCALHOST,
+                "origin.example"
+            )
+            .is_some()
+    );
     helper
         .book
         .lock()
         .unwrap()
-        .decisions
-        .insert(a.clone(), false);
-    assert!(helper.admit(&a, "origin.example").is_none());
+        .peers
+        .get_mut(&a)
+        .unwrap()
+        .routes[0]
+        .enabled = false;
+    assert!(
+        helper
+            .admit(
+                &a,
+                Ipv4Addr::LOCALHOST,
+                Ipv4Addr::LOCALHOST,
+                "origin.example"
+            )
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -193,7 +248,7 @@ async fn aborting_a_live_request_releases_the_helper() {
             &helper,
             &b,
             stream,
-            helper.approved_at(Ipv4Addr::LOCALHOST),
+            helper.accepts_at(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST),
             |_, _| async {
                 notified.lock().unwrap().take().unwrap().send(()).unwrap();
                 std::future::pending().await
@@ -215,7 +270,7 @@ async fn aborting_a_live_request_releases_the_helper() {
 }
 
 #[tokio::test]
-async fn a_different_certificate_at_an_approved_address_is_rejected() {
+async fn a_different_device_key_at_a_discovered_address_is_rejected() {
     let (a, b, other) = (identity(), identity(), identity());
     let helper = session(other.clone(), std::slice::from_ref(&a));
     let coordinator = session(a.clone(), std::slice::from_ref(&b));
@@ -232,7 +287,7 @@ async fn a_different_certificate_at_an_approved_address_is_rejected() {
                 &helper,
                 &other,
                 stream,
-                helper.approved_at(Ipv4Addr::LOCALHOST),
+                helper.accepts_at(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST),
                 |_, _| async { panic!("untrusted peer") },
             )
             .await
@@ -292,10 +347,10 @@ fn private_links_and_unbounded_jobs_stay_local() {
     assert!(j.len().is_err());
 }
 
-// Run a desktop download through the real coordinator and two real TLS helper listeners.
+// Run a desktop download through the real coordinator and two encrypted helper connections.
 // Only discovery and the public origin's address are supplied by the loopback fixture.
 #[tokio::test]
-async fn engine_assembles_a_file_from_two_tls_helpers() {
+async fn engine_assembles_a_file_from_two_helpers() {
     use mdm_engine::{Destination, Download, Options, Request};
     use mdm_labserver::{Config as LabConfig, Faults, LabServer, content};
 
@@ -348,7 +403,7 @@ async fn engine_assembles_a_file_from_two_tls_helpers() {
             .lock()
             .unwrap()
             .peers
-            .get_mut(&fingerprint(&identity.cert))
+            .get_mut(&fingerprint(&identity.public))
             .unwrap()
             .routes[0]
             .socket
@@ -357,7 +412,7 @@ async fn engine_assembles_a_file_from_two_tls_helpers() {
         listeners.spawn(async move {
             loop {
                 let (stream,_) = tcp.accept().await.unwrap();
-                let _ = serve(&helper,&identity,stream,helper.approved_at(Ipv4Addr::LOCALHOST),
+                let _ = serve(&helper,&identity,stream,helper.accepts_at(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST),
                     |job,limit| async move { protocol::download_at(&job, &[source], &limit).await }).await;
             }
         });
@@ -388,4 +443,57 @@ async fn engine_assembles_a_file_from_two_tls_helpers() {
             .iter()
             .all(|s| s.book.lock().unwrap().notice.is_some())
     );
+}
+
+#[tokio::test]
+async fn retries_the_same_piece_on_another_connection_to_the_same_device() {
+    let (a, b) = (identity(), identity());
+    let coordinator = Arc::new(session(a.clone(), std::slice::from_ref(&b)));
+    let helper = session(b.clone(), std::slice::from_ref(&a));
+    let dir = tempfile::tempdir().unwrap();
+    let lan = Lan::new(
+        tokio::runtime::Handle::current(),
+        dir.path().into(),
+        |_| true,
+        || {},
+    );
+    *lan.current.lock().unwrap() = Some(coordinator.clone());
+    let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let second = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    {
+        let mut book = coordinator.book.lock().unwrap();
+        let p = book.peers.get_mut(&fingerprint(&b.public)).unwrap();
+        let mut route = p.routes[0].clone();
+        p.routes[0]
+            .socket
+            .set_port(first.local_addr().unwrap().port());
+        route.socket.set_port(second.local_addr().unwrap().port());
+        p.routes.push(route);
+    }
+    let reject = async {
+        drop(first.accept().await.unwrap());
+    };
+    let serve_second = async {
+        let (stream, _) = second.accept().await.unwrap();
+        serve(
+            &helper,
+            &b,
+            stream,
+            helper.accepts_at(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST),
+            |_, _| async { Ok(b"abcd".to_vec()) },
+        )
+        .await
+        .unwrap();
+    };
+    let j = job(0, 4);
+    let (_, _, result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            reject,
+            serve_second,
+            lan.fetch(&j.url, j.start, j.end, j.total, &j.etag)
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap(), b"abcd");
 }

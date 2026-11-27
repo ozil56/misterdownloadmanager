@@ -6,7 +6,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -44,12 +44,38 @@ const FRESH: Duration = Duration::from_secs(13);
 #[serde(default)]
 pub struct Config {
     pub enabled: bool,
-    /// Certificate fingerprint to the user's decision. An unseen identity needs approval.
+    /// Only these explicitly selected local networks may participate.
+    pub networks: BTreeSet<Subnet>,
+    /// Decisions for device@network/prefix. Old whole-device blocks are inherited.
     pub peers: BTreeMap<String, bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Subnet {
+    pub network: Ipv4Addr,
+    pub prefix: u32,
+}
+
+impl std::fmt::Display for Subnet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.network, self.prefix)
+    }
+}
+
+fn route_key(id: &str, network: Ipv4Addr, prefix: u32) -> String {
+    format!("{id}@{network}/{prefix}")
+}
+
+fn route_enabled(decisions: &BTreeMap<String, bool>, key: &str, legacy: Option<&str>) -> bool {
+    decisions
+        .get(key)
+        .copied()
+        .unwrap_or_else(|| legacy.and_then(|id| decisions.get(id)) != Some(&false))
+}
+
 pub struct Row {
-    pub id: String,
+    pub key: String,
+    pub enabled: bool,
     pub name: String,
     pub network: Ipv4Addr,
     pub prefix: u32,
@@ -59,9 +85,9 @@ pub struct Row {
 
 #[derive(Default)]
 pub struct Snapshot {
-    pub fingerprint: String,
     pub error: String,
     pub rows: Vec<Row>,
+    pub local_networks: BTreeMap<Subnet, Vec<Ipv4Addr>>,
     pub local_busy: bool,
     pub helping: Option<String>,
 }
@@ -74,21 +100,42 @@ struct Endpoint {
     prefix: u32,
     seen: Instant,
     busy: bool,
+    key: String,
+    enabled: bool,
+    cancel: CancellationToken,
+    retry: Option<Instant>,
+}
+
+impl Endpoint {
+    fn subnet(&self) -> Subnet {
+        Subnet {
+            network: self.network,
+            prefix: self.prefix,
+        }
+    }
+
+    fn accepts(&self, local: Ipv4Addr, remote: Ipv4Addr) -> bool {
+        self.enabled
+            && self.local == local
+            && *self.socket.ip() == remote
+            && self.seen.elapsed() < FRESH
+    }
 }
 
 struct Peer {
     name: String,
-    cert: Vec<u8>,
+    public: [u8; 32],
+    legacy: Option<String>,
     routes: Vec<Endpoint>,
     slot: Arc<Semaphore>,
-    cancel: CancellationToken,
-    retry: Option<Instant>,
 }
 
 #[derive(Default)]
 struct Book {
     peers: BTreeMap<String, Peer>,
     decisions: BTreeMap<String, bool>,
+    open: BTreeSet<Subnet>,
+    local_networks: BTreeMap<Subnet, Vec<Ipv4Addr>>,
     identity: Option<Arc<Identity>>,
     error: String,
     local_busy: bool,
@@ -102,7 +149,8 @@ struct Session {
     rate: Arc<mdm_engine::limiter::Limiter>,
     book: Mutex<Book>,
     cancel: CancellationToken,
-    // Bounds inbound TLS handshakes independently of the single origin download.
+    changed: tokio::sync::Notify,
+    // Bound inbound handshakes independently of the single origin download.
     connections: Arc<Semaphore>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -152,7 +200,13 @@ impl Lan {
             let s = Arc::new(Session {
                 direct: self.direct,
                 rate: self.rate.clone(),
-                book: Default::default(),
+                book: Mutex::new(Book {
+                    decisions: config.peers.clone(),
+                    open: config.networks.clone(),
+                    local_busy,
+                    ..Default::default()
+                }),
+                changed: Default::default(),
                 cancel: CancellationToken::new(),
                 connections: Arc::new(Semaphore::new(12)),
                 wake: self.wake.clone(),
@@ -162,10 +216,20 @@ impl Lan {
             s
         });
         let mut b = session.book.lock().unwrap();
-        for (id, p) in &mut b.peers {
-            if config.peers.get(id) != Some(&true) {
-                p.cancel.cancel();
-                p.cancel = session.cancel.child_token();
+        if b.open != config.networks {
+            b.open.clone_from(&config.networks);
+            b.retain_routes(|r| config.networks.contains(&r.subnet()));
+            session.changed.notify_one();
+        }
+        for p in b.peers.values_mut() {
+            for route in &mut p.routes {
+                let enabled = route_enabled(&config.peers, &route.key, p.legacy.as_deref());
+                if route.enabled != enabled {
+                    route.cancel.cancel();
+                    route.cancel = session.cancel.child_token();
+                    route.retry = None;
+                    route.enabled = enabled;
+                }
             }
         }
         b.decisions.clone_from(&config.peers);
@@ -189,10 +253,11 @@ impl Lan {
         };
         let b = s.book.lock().unwrap();
         let mut rows = Vec::new();
-        for (id, p) in &b.peers {
+        for p in b.peers.values() {
             for r in p.routes.iter().filter(|r| r.seen.elapsed() < FRESH) {
                 rows.push(Row {
-                    id: id.clone(),
+                    key: r.key.clone(),
+                    enabled: r.enabled,
                     name: p.name.clone(),
                     network: r.network,
                     prefix: r.prefix,
@@ -201,12 +266,13 @@ impl Lan {
                 });
             }
         }
+        rows.sort_by(|a, b| {
+            (a.network, a.prefix, &a.key, a.address).cmp(&(b.network, b.prefix, &b.key, b.address))
+        });
+        rows.dedup_by(|a, b| a.key == b.key);
         rows.sort_by_key(|r| (r.network, r.prefix, r.address));
         Snapshot {
-            fingerprint: b
-                .identity
-                .as_ref()
-                .map_or_else(String::new, |i| fingerprint(&i.cert)),
+            local_networks: b.local_networks.clone(),
             error: b.error.clone(),
             rows,
             local_busy: b.local_busy,
@@ -247,25 +313,29 @@ impl Lan {
         };
         job.len().ok()?;
         let s = self.current.lock().unwrap().clone()?;
-        let (identity, lease) = s.reserve()?;
-        let result = tokio::select! {
-            _ = lease.cancel.cancelled() => return None,
-            result = tokio::time::timeout(protocol::DEADLINE, fetch_peer(&identity, &lease, &job)) => result,
-        };
-        if let Ok(Ok(bytes)) = result {
-            // A beacon sent during our lease may still say busy. The reply supersedes it.
-            if let Some(p) = s.book.lock().unwrap().peers.get_mut(&lease.id) {
-                for route in &mut p.routes {
-                    route.busy = false;
+        // Try an alternative route once before the engine takes the piece locally.
+        let deadline = tokio::time::Instant::now() + protocol::DEADLINE;
+        for _ in 0..2 {
+            let (identity, lease) = s.reserve()?;
+            let result = tokio::select! {
+                _ = lease.cancel.cancelled() => continue,
+                result = tokio::time::timeout_at(deadline, fetch_peer(&identity, &lease, &job)) => result,
+            };
+            if let Ok(Ok(bytes)) = result {
+                if let Some(p) = s.book.lock().unwrap().peers.get_mut(&lease.id) {
+                    for r in &mut p.routes {
+                        r.busy = false;
+                    }
                 }
+                return Some(bytes);
             }
-            return Some(bytes);
-        }
-        if let Some(p) = s.book.lock().unwrap().peers.get_mut(&lease.id) {
-            p.retry = Some(Instant::now() + Duration::from_secs(5));
-            // Try another NIC first after a failure.
-            if !p.routes.is_empty() {
-                p.routes.rotate_left(1);
+            if let Some(p) = s.book.lock().unwrap().peers.get_mut(&lease.id)
+                && let Some(r) = p
+                    .routes
+                    .iter_mut()
+                    .find(|r| r.local == lease.route.local && r.socket == lease.route.socket)
+            {
+                r.retry = Some(Instant::now() + Duration::from_secs(5));
             }
         }
         None
@@ -273,6 +343,19 @@ impl Lan {
 }
 
 impl Book {
+    fn retain_routes(&mut self, keep: impl Fn(&Endpoint) -> bool) {
+        for p in self.peers.values_mut() {
+            p.routes.retain(|r| {
+                if keep(r) {
+                    true
+                } else {
+                    r.cancel.cancel();
+                    false
+                }
+            });
+        }
+    }
+
     fn set_busy(&mut self, busy: bool) {
         self.local_busy = busy;
         if busy && let Some(active) = &self.incoming {
@@ -283,7 +366,7 @@ impl Book {
 
 struct Lease {
     id: String,
-    cert: Vec<u8>,
+    public: [u8; 32],
     route: Endpoint,
     cancel: CancellationToken,
     _permit: OwnedSemaphorePermit,
@@ -294,14 +377,12 @@ impl Session {
         let b = self.book.lock().unwrap();
         let identity = b.identity.clone()?;
         for (id, p) in &b.peers {
-            if b.decisions.get(id) != Some(&true) || p.retry.is_some_and(|t| t > Instant::now()) {
-                continue;
-            }
-            let Some(route) = p
-                .routes
-                .iter()
-                .find(|r| !r.busy && r.seen.elapsed() < FRESH)
-            else {
+            let Some(route) = p.routes.iter().find(|r| {
+                r.enabled
+                    && !r.busy
+                    && r.seen.elapsed() < FRESH
+                    && r.retry.is_none_or(|t| t <= Instant::now())
+            }) else {
                 continue;
             };
             if let Ok(permit) = p.slot.clone().try_acquire_owned() {
@@ -309,9 +390,9 @@ impl Session {
                     identity,
                     Lease {
                         id: id.clone(),
-                        cert: p.cert.clone(),
+                        public: p.public,
                         route: route.clone(),
-                        cancel: p.cancel.clone(),
+                        cancel: route.cancel.clone(),
                         _permit: permit,
                     },
                 ));
@@ -320,31 +401,31 @@ impl Session {
         None
     }
 
-    fn approved_at(&self, addr: Ipv4Addr) -> HashMap<String, Vec<u8>> {
-        let b = self.book.lock().unwrap();
-        b.peers
+    fn accepts_at(&self, local: Ipv4Addr, remote: Ipv4Addr) -> HashSet<String> {
+        self.book
+            .lock()
+            .unwrap()
+            .peers
             .iter()
-            .filter(|(id, p)| {
-                b.decisions.get(*id) == Some(&true)
-                    && p.routes
-                        .iter()
-                        .any(|r| *r.socket.ip() == addr && r.seen.elapsed() < FRESH)
-            })
-            .map(|(id, p)| (id.clone(), p.cert.clone()))
+            .filter(|(_, p)| p.routes.iter().any(|r| r.accepts(local, remote)))
+            .map(|(id, _)| id.clone())
             .collect()
     }
 
-    fn admit(&self, id: &str, host: &str) -> Option<Incoming<'_>> {
+    fn admit(
+        &self,
+        id: &str,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        host: &str,
+    ) -> Option<Incoming<'_>> {
         let mut b = self.book.lock().unwrap();
-        if self.cancel.is_cancelled()
-            || b.local_busy
-            || b.incoming.is_some()
-            || b.decisions.get(id) != Some(&true)
-        {
+        if self.cancel.is_cancelled() || b.local_busy || b.incoming.is_some() {
             return None;
         }
         let peer = b.peers.get(id)?;
-        let stop = peer.cancel.child_token();
+        let route = peer.routes.iter().find(|r| r.accepts(local, remote))?;
+        let stop = route.cancel.child_token();
         let message = format!("{} · {host}", peer.name);
         b.incoming = Some(stop.clone());
         if b.last_notice.as_ref().is_none_or(|(last, when)| {
@@ -377,27 +458,28 @@ async fn fetch_peer(identity: &Identity, peer: &Lease, job: &Job) -> Result<Vec<
     let addr = peer.route.socket.into();
     let sock = TcpSocket::new_v4()?;
     sock.bind((peer.route.local, 0).into())?;
-    let tls = tokio_rustls::TlsConnector::from(Arc::new(identity.client(&peer.cert)?));
-    let mut stream = tokio::time::timeout(Duration::from_secs(4), async {
-        tls.connect(
-            identity::NAME.try_into().expect("DNS name"),
+    let mut channel = tokio::time::timeout(Duration::from_secs(4), async {
+        identity::Channel::open(
             sock.connect(addr).await?,
+            identity.handshake(Some(&peer.public))?,
+            |key| key == peer.public,
         )
         .await
     })
     .await??;
-    ensure!(
-        stream
-            .get_ref()
-            .1
-            .peer_certificates()
-            .and_then(|c| c.first())
-            .is_some_and(|c| c.as_ref() == peer.cert)
-    );
-    protocol::send_job(&mut stream, job).await?;
-    ensure!(stream.read_u8().await? == 1);
-    let mut data = vec![0; job.len()?];
-    stream.read_exact(&mut data).await?;
+    let json = serde_json::to_vec(job)?;
+    ensure!(json.len() <= 8192);
+    channel.send(&json).await?;
+    ensure!(channel.receive(1).await? == [1]);
+    let n = job.len()?;
+    let mut data = Vec::with_capacity(n);
+    while data.len() < n {
+        let frame = channel
+            .receive((n - data.len()).min(identity::CHUNK))
+            .await?;
+        ensure!(!frame.is_empty());
+        data.extend_from_slice(&frame);
+    }
     Ok(data)
 }
 
@@ -405,40 +487,45 @@ async fn serve<F: Future<Output = Result<Vec<u8>>> + Send>(
     s: &Session,
     identity: &Identity,
     stream: TcpStream,
-    approved: HashMap<String, Vec<u8>>,
+    allowed: HashSet<String>,
     get: impl FnOnce(Job, Arc<mdm_engine::limiter::Limiter>) -> F,
 ) -> Result<()> {
-    let certs = approved.values().cloned().collect::<Vec<_>>();
-    let tls = tokio_rustls::TlsAcceptor::from(Arc::new(identity.server(&certs)?));
-    let (mut stream, id, job) = tokio::time::timeout(Duration::from_secs(4), async {
-        let mut stream = tls.accept(stream).await?;
-        let cert = stream
-            .get_ref()
-            .1
-            .peer_certificates()
-            .and_then(|c| c.first())
-            .ok_or_else(|| anyhow::anyhow!("missing peer certificate"))?;
-        let id = fingerprint(cert.as_ref());
-        ensure!(approved.contains_key(&id));
-        let job = protocol::read_job(&mut stream).await?;
-        Ok::<_, anyhow::Error>((stream, id, job))
+    let (std::net::SocketAddr::V4(local), std::net::SocketAddr::V4(remote)) =
+        (stream.local_addr()?, stream.peer_addr()?)
+    else {
+        anyhow::bail!("expected IPv4");
+    };
+    let (mut channel, job) = tokio::time::timeout(Duration::from_secs(4), async {
+        let mut channel = identity::Channel::open(stream, identity.handshake(None)?, |key| {
+            allowed.contains(&fingerprint(key))
+        })
+        .await?;
+        let job: Job = serde_json::from_slice(&channel.receive(8192).await?)?;
+        job.len()?;
+        Ok::<_, anyhow::Error>((channel, job))
     })
     .await??;
     ensure!((s.direct)(&job.url));
-    let Some(active) = s.admit(&id, job.url.host_str().unwrap()) else {
-        stream.write_u8(0).await?;
-        stream.shutdown().await?;
+    let Some(active) = s.admit(
+        &fingerprint(channel.peer()),
+        *local.ip(),
+        *remote.ip(),
+        job.url.host_str().unwrap(),
+    ) else {
+        channel.send(&[0]).await?;
         return Ok(());
     };
     let mut unexpected = [0u8; 1];
     let work = async {
         let bytes = tokio::select! {
-            _ = stream.read(&mut unexpected) => return Ok(()),
+            _ = channel.socket.read(&mut unexpected) => return Ok(()),
             data = get(job, s.rate.clone()) => data?,
         };
-        stream.write_u8(1).await?;
-        stream.write_all(&bytes).await?;
-        stream.shutdown().await?;
+        channel.send(&[1]).await?;
+        for chunk in bytes.chunks(identity::CHUNK) {
+            channel.send(chunk).await?;
+        }
+        channel.socket.shutdown().await?;
         Ok(())
     };
     tokio::select! {
