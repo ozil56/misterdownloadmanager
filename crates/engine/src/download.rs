@@ -343,17 +343,6 @@ pub enum Proxy {
     Pac { script: Arc<str> },
 }
 
-impl Proxy {
-    /// May a LAN helper connect directly for this URL under the selected proxy settings?
-    pub fn allows_direct_helper(&self, url: &Url) -> bool {
-        match self {
-            Self::None => true,
-            Self::System => net::system_proxy(url).is_none(),
-            Self::Manual { .. } | Self::Pac { .. } => false,
-        }
-    }
-}
-
 /// Whether the engine can download `url`: http, https, ftp, ftps (implicit TLS) and ftpes
 /// (explicit TLS). Magnet links are the torrent engine's.
 pub fn supported(url: &Url) -> bool {
@@ -5168,7 +5157,6 @@ async fn helper_range(
         || ctx.opts.post.is_some()
         || target.post.is_some()
         || !target.headers.is_empty()
-        || !ctx.opts.proxy.allows_direct_helper(&target.url)
         || !ctx.opts.route.is_any()
         || !ctx.opts.hosts.is_empty()
         || !ctx.opts.family.is_empty()

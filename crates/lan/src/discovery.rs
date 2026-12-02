@@ -339,7 +339,9 @@ async fn accept(s: Arc<Session>, identity: Arc<Identity>, nic: Interface, tcp: T
             let _permit = permit;
             tokio::select! {
                 _ = s.cancel.cancelled() => {},
-                _ = super::serve(&s, &identity, stream, allowed, super::protocol::download) => {},
+                _ = super::serve(&s, &identity, stream, allowed, |job, limit| {
+                    super::protocol::download(job, (s.proxy)(), limit)
+                }) => {},
             }
         });
     }
@@ -356,7 +358,7 @@ mod tests {
         let lan = Lan::new(
             tokio::runtime::Handle::current(),
             dir.path().into(),
-            |_| true,
+            mdm_engine::Proxy::default,
             || {},
         );
         let me = Arc::new(Identity::load(&dir.path().join("a")).unwrap());
@@ -462,7 +464,7 @@ mod tests {
         let lan = Lan::new(
             tokio::runtime::Handle::current(),
             dir.path().into(),
-            |_| true,
+            mdm_engine::Proxy::default,
             || {},
         );
         *lan.current.lock().unwrap() = Some(s.clone());

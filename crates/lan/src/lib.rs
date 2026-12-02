@@ -5,6 +5,7 @@ mod identity;
 mod protocol;
 #[cfg(test)]
 mod tests;
+mod transport;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -148,7 +149,7 @@ struct Book {
 }
 
 struct Session {
-    direct: fn(&Url) -> bool,
+    proxy: fn() -> mdm_engine::Proxy,
     rate: Arc<mdm_engine::limiter::Limiter>,
     book: Mutex<Book>,
     cancel: CancellationToken,
@@ -160,7 +161,7 @@ struct Session {
 
 #[derive(Clone)]
 pub struct Lan {
-    direct: fn(&Url) -> bool,
+    proxy: fn() -> mdm_engine::Proxy,
     rate: Arc<mdm_engine::limiter::Limiter>,
     runtime: tokio::runtime::Handle,
     dir: PathBuf,
@@ -178,13 +179,13 @@ impl Lan {
     pub fn new(
         runtime: tokio::runtime::Handle,
         dir: PathBuf,
-        direct: fn(&Url) -> bool,
+        proxy: fn() -> mdm_engine::Proxy,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         Self {
             rate: Arc::new(mdm_engine::limiter::Limiter::new(None)),
             runtime,
-            direct,
+            proxy,
             dir,
             current: Default::default(),
             wake: Arc::new(wake),
@@ -201,7 +202,7 @@ impl Lan {
         }
         let session = current.get_or_insert_with(|| {
             let s = Arc::new(Session {
-                direct: self.direct,
+                proxy: self.proxy,
                 rate: self.rate.clone(),
                 book: Mutex::new(Book {
                     decisions: config.peers.clone(),
@@ -521,7 +522,6 @@ async fn serve<F: Future<Output = Result<Vec<u8>>> + Send>(
         Ok::<_, anyhow::Error>((channel, job))
     })
     .await??;
-    ensure!((s.direct)(&job.url));
     let Some(active) = s.admit(
         &fingerprint(channel.peer()),
         *local.ip(),

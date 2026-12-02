@@ -2,9 +2,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
-use reqwest::header;
+use bytes::Bytes;
+use http_body_util::{BodyExt, Empty};
+use hyper::{Request, StatusCode, body::Body, client::conn::http1, header};
+use hyper_util::rt::TokioIo;
+use mdm_engine::Proxy;
 use serde::{Deserialize, Serialize};
-use url::Url;
+use url::{Position, Url};
 
 pub use mdm_engine::download::HELPER_PIECE as PIECE;
 use mdm_engine::limiter::Limiter;
@@ -25,7 +29,6 @@ pub fn shareable(url: &Url) -> bool {
         ("https", Some(443)) | ("http", Some(80))
     ) && url.username().is_empty()
         && url.password().is_none()
-        && url.query().is_none()
         && url.fragment().is_none()
         && match url.host() {
             Some(url::Host::Domain(h)) => {
@@ -71,55 +74,57 @@ impl Job {
     }
 }
 
-pub async fn download(job: Job, limit: std::sync::Arc<Limiter>) -> Result<Vec<u8>> {
+pub async fn download(job: Job, proxy: Proxy, limit: std::sync::Arc<Limiter>) -> Result<Vec<u8>> {
+    job.len()?;
     let host = job.url.host_str().unwrap();
     let port = job.url.port_or_known_default().unwrap();
-    // Pin this lookup to the connector. Never follow a redirect, use a system proxy, or
-    // let a second DNS lookup send a helper to a private service.
     let ips: Vec<_> = tokio::net::lookup_host((host, port))
         .await?
         .filter(|s| matches!(s.ip(), IpAddr::V4(ip) if public(ip)))
         .collect();
-    ensure!(!ips.is_empty());
-    download_at(&job, &ips, &limit).await
+    ensure!(
+        !ips.is_empty(),
+        "origin resolved to no public IPv4 addresses"
+    );
+    request_range(&job, &ips, &proxy, &limit).await
 }
 
+#[cfg(test)]
 pub(super) async fn download_at(job: &Job, ips: &[SocketAddr], limit: &Limiter) -> Result<Vec<u8>> {
-    let host = job.url.host_str().unwrap();
-    let client = mdm_engine::tls::configure(reqwest::Client::builder())
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, ips)
-        .connect_timeout(Duration::from_secs(5))
-        .no_gzip()
-        .no_deflate()
-        .no_brotli()
-        .no_zstd()
-        .build()?;
-    let resp = client
-        .get(job.url.clone())
+    request_range(job, ips, &Proxy::None, limit).await
+}
+
+pub(super) async fn request_range(
+    job: &Job,
+    ips: &[SocketAddr],
+    proxy: &Proxy,
+    limit: &Limiter,
+) -> Result<Vec<u8>> {
+    let len = job.len()?;
+    let transport = super::transport::connect(&job.url, ips, proxy).await?;
+    let path = &job.url[Position::BeforePath..Position::AfterQuery];
+    let uri = match transport.forward {
+        Some(addr) => format!("http://{addr}{path}"),
+        None => path.to_owned(),
+    };
+    let mut request = Request::get(uri)
+        .header(header::HOST, job.url.host_str().unwrap())
         .header(
             header::RANGE,
             format!("bytes={}-{}", job.start, job.end - 1),
         )
         .header(header::IF_RANGE, &job.etag)
-        .header(header::ACCEPT_ENCODING, "identity")
-        .send()
+        .header(header::ACCEPT_ENCODING, "identity");
+    if let Some(auth) = transport.auth {
+        request = request.header(header::PROXY_AUTHORIZATION, auth);
+    }
+    let (mut sender, connection) = http1::handshake(TokioIo::new(transport.socket)).await?;
+    let mut driver = tokio::task::JoinSet::new();
+    driver.spawn(connection);
+    let mut resp = sender
+        .send_request(request.body(Empty::<Bytes>::new())?)
         .await?;
-    ensure!(
-        resp.remote_addr()
-            .is_some_and(|s| ips.iter().any(|i: &SocketAddr| i.ip() == s.ip()))
-    );
-    read_range(job, resp, limit).await
-}
-
-pub(crate) async fn read_range(
-    job: &Job,
-    mut resp: reqwest::Response,
-    limit: &Limiter,
-) -> Result<Vec<u8>> {
-    let len = job.len()?;
-    ensure!(resp.status() == reqwest::StatusCode::PARTIAL_CONTENT);
+    ensure!(resp.status() == StatusCode::PARTIAL_CONTENT);
     let h = resp.headers();
     ensure!(
         h.get(header::ETAG)
@@ -134,9 +139,17 @@ pub(crate) async fn read_range(
         h.get(header::CONTENT_ENCODING)
             .is_none_or(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"))
     );
-    ensure!(resp.content_length().is_none_or(|n| n == len as u64));
+    ensure!(
+        resp.body()
+            .size_hint()
+            .exact()
+            .is_none_or(|n| n == len as u64)
+    );
     let mut data = Vec::with_capacity(len);
-    while let Some(chunk) = resp.chunk().await? {
+    while let Some(frame) = resp.body_mut().frame().await {
+        let Ok(chunk) = frame?.into_data() else {
+            continue;
+        };
         ensure!(chunk.len() <= len - data.len());
         limit.acquire(chunk.len() as u64).await;
         data.extend_from_slice(&chunk);

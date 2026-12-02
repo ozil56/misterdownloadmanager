@@ -36,7 +36,7 @@ pub(super) fn session(identity: Arc<Identity>, peers: &[Arc<Identity>]) -> Sessi
         );
     }
     Session {
-        direct: |_| true,
+        proxy: mdm_engine::Proxy::default,
         rate: Arc::new(mdm_engine::limiter::Limiter::new(None)),
         book: Mutex::new(book),
         cancel: CancellationToken::new(),
@@ -332,11 +332,15 @@ fn private_links_and_unbounded_jobs_stay_local() {
         "http://[::1]/f",
         "http://169.254.169.254/f",
         "https://user:pass@host.example/f",
-        "https://host.example/f?signature=secret",
         "http://host.example:8080/f",
     ] {
         assert!(!shareable(&Url::parse(url).unwrap()));
     }
+    let mut signed = job(0, 4);
+    signed
+        .url
+        .set_query(Some("utm_source=download&signature=test%2Bvalue"));
+    assert!(signed.len().is_ok());
     assert!(job(2, 1).len().is_err());
     let mut j = job(0, 8);
     j.total = PIECE + 1;
@@ -394,7 +398,7 @@ async fn engine_assembles_a_file_from_two_helpers() {
     let lan = Lan::new(
         tokio::runtime::Handle::current(),
         dir.path().into(),
-        |_| true,
+        mdm_engine::Proxy::default,
         || {},
     );
     *lan.current.lock().unwrap() = Some(coordinator.clone());
@@ -486,7 +490,7 @@ async fn retries_the_same_piece_on_another_connection_to_the_same_device() {
     let lan = Lan::new(
         tokio::runtime::Handle::current(),
         dir.path().into(),
-        |_| true,
+        mdm_engine::Proxy::default,
         || {},
     );
     *lan.current.lock().unwrap() = Some(coordinator.clone());
@@ -528,4 +532,113 @@ async fn retries_the_same_piece_on_another_connection_to_the_same_device() {
     .await
     .unwrap();
     assert_eq!(result.unwrap(), b"abcd");
+}
+
+#[tokio::test]
+async fn proxy_tunnel_keeps_queries_and_uses_the_helpers_own_credentials() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let proxy = mdm_engine::Proxy::Manual {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        login: Some(("helper".into(), "fixture".into())),
+        http: true,
+        https: true,
+    };
+    let targets = ["93.184.216.34:80".parse().unwrap()];
+    let job = Job {
+        url: "http://files.example.org/archive?utm_source=download&signature=Test%2BValue"
+            .parse()
+            .unwrap(),
+        ..job(0, 4)
+    };
+    let server = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut wire = BufReader::new(socket);
+        let mut request = String::new();
+        while !request.ends_with("\r\n\r\n") {
+            assert_ne!(wire.read_line(&mut request).await.unwrap(), 0);
+        }
+        assert!(request.starts_with("CONNECT 93.184.216.34:80 HTTP/1.1\r\n"));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("proxy-authorization: basic ")
+        );
+        wire.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+        request.clear();
+        while !request.ends_with("\r\n\r\n") {
+            assert_ne!(wire.read_line(&mut request).await.unwrap(), 0);
+        }
+        assert!(
+            request.starts_with(
+                "GET /archive?utm_source=download&signature=Test%2BValue HTTP/1.1\r\n"
+            )
+        );
+        let headers = request.to_ascii_lowercase();
+        assert!(headers.contains("host: files.example.org\r\n"));
+        assert!(headers.contains("range: bytes=0-3\r\n"));
+        assert!(headers.contains("if-range: \"v1\"\r\n"));
+        assert!(!headers.contains("proxy-authorization"));
+        wire.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/8\r\nETag: \"v1\"\r\nContent-Length: 4\r\n\r\nabcd").await.unwrap();
+    };
+    let limit = mdm_engine::limiter::Limiter::new(None);
+    let (bytes, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            protocol::request_range(&job, &targets, &proxy, &limit),
+            server
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(bytes.unwrap(), b"abcd");
+}
+
+#[tokio::test]
+async fn http_proxy_can_forward_when_connect_to_port_80_is_refused() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let proxy = mdm_engine::Proxy::Manual {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        login: None,
+        http: true,
+        https: true,
+    };
+    let targets = ["93.184.216.34:80".parse().unwrap()];
+    let mut job = job(0, 4);
+    job.url.set_query(Some("part=old%2Bnew"));
+    let server = async {
+        for (first_line, response) in [
+            (
+                "CONNECT 93.184.216.34:80 HTTP/1.1\r\n",
+                "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n",
+            ),
+            (
+                "GET http://93.184.216.34:80/archive?part=old%2Bnew HTTP/1.1\r\n",
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/8\r\nETag: \"v1\"\r\nContent-Length: 4\r\n\r\nabcd",
+            ),
+        ] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut wire = BufReader::new(socket);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(wire.read_line(&mut request).await.unwrap(), 0);
+            }
+            assert!(request.starts_with(first_line), "{request}");
+            wire.write_all(response.as_bytes()).await.unwrap();
+        }
+    };
+    let limit = mdm_engine::limiter::Limiter::new(None);
+    let (bytes, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            protocol::request_range(&job, &targets, &proxy, &limit),
+            server
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(bytes.unwrap(), b"abcd");
 }

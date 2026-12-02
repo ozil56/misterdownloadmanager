@@ -2225,7 +2225,7 @@ impl App {
             let lan = mdm_lan::Lan::new(
                 app.rt.clone(),
                 dir.join("lan"),
-                crate::settings::lan_direct,
+                crate::settings::own_proxy,
                 move || {
                     repaint.request_ui_pass(egui::ViewportId::ROOT);
                 },
@@ -2834,10 +2834,9 @@ impl App {
     }
 
     fn lan_busy(&self) -> bool {
-        // The helper uses direct public connections. Honour a user's network and bandwidth
-        // restrictions by declining leases while those restrictions apply.
+        // The helper follows the local proxy, while these adapter, DNS and quota policies
+        // still keep it from taking a lease.
         self.running() != 0
-            || matches!(self.settings.proxy_mode, 2 | 3)
             || !self.settings.net_adapter.is_empty()
             || self.settings.dns_mode != 0
             || self.settings.limits_on
@@ -4674,7 +4673,6 @@ impl App {
         // Download File Info's open answer for it, if it has one (#28); used once.
         if self.settings.lan.enabled
             && mdm_lan::shareable(&url)
-            && opts.proxy.allows_direct_helper(&url)
             && headers.is_empty()
             && login.is_none()
             && context.cookies.is_none()

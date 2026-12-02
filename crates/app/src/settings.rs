@@ -1456,13 +1456,12 @@ pub fn dns_choice(
 /// settings in a process without them (the crash monitor).
 static OWN_PROXY: std::sync::RwLock<Option<mdm_engine::Proxy>> = std::sync::RwLock::new(None);
 
-pub fn lan_direct(url: &url::Url) -> bool {
+pub fn own_proxy() -> mdm_engine::Proxy {
     OWN_PROXY
         .read()
         .unwrap()
-        .as_ref()
-        .unwrap_or(&mdm_engine::Proxy::System)
-        .allows_direct_helper(url)
+        .clone()
+        .unwrap_or(mdm_engine::Proxy::System)
 }
 /// The same for Options → Connection → DNS ([`share_dns`]).
 static OWN_DNS: std::sync::RwLock<Option<mdm_engine::DnsChoice>> = std::sync::RwLock::new(None);
@@ -1573,11 +1572,7 @@ impl Settings {
 /// How MDM downloads its own files: its engine, as itself, through the user's proxy, DNS and
 /// network adapter.
 pub fn own_net() -> mdm_engine::Options {
-    let proxy = OWN_PROXY
-        .read()
-        .unwrap()
-        .clone()
-        .unwrap_or(mdm_engine::Proxy::System);
+    let proxy = own_proxy();
     mdm_engine::Options {
         dns: OWN_DNS.read().unwrap().clone().unwrap_or_default(),
         route: own_route(),

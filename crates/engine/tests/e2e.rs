@@ -141,6 +141,13 @@ async fn lan_pieces_and_local_retry_produce_the_same_file() {
     let helpers = Arc::new(Helpers::default());
     let opts = Options {
         lan: Some(helpers.clone()),
+        // This configuration used to prevent leasing even for the plain HTTP fixture.
+        proxy: mdm_engine::Proxy::Manual {
+            url: "http://127.0.0.1:9".into(),
+            login: None,
+            http: false,
+            https: true,
+        },
         ..fast_opts()
     };
     let s = server("rate=4M").await;
