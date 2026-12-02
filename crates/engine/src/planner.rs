@@ -264,10 +264,19 @@ impl Planner {
         }
     }
 
-    /// For the last small piece the local connection can take over when it has finished its work.
-    pub(crate) fn local_tail(&self, w: WorkerId) -> Option<std::time::Duration> {
-        (self.holds(w) && self.active_workers() == 1 && self.size - self.downloaded() <= 2 << 20)
-            .then_some(self.preempt_after / 2)
+    /// The setup time and remaining bytes if an idle local connection takes the last loan.
+    pub(crate) fn local_tail(&self, w: WorkerId) -> Option<(std::time::Duration, u64)> {
+        let segment = self.segs.iter().find(|s| s.worker == Some(w))?;
+        let loan_end = segment.loan_end?;
+        let left = self.size - self.downloaded();
+        let limit = 2 << 20;
+        // Splitting around the loan can leave a suffix too short for the idle worker to take.
+        let only_its_suffix =
+            left == segment.end - segment.cursor && (segment.end - loan_end) / 2 < self.min_split;
+        (self.active_workers() == 1
+            && loan_end - segment.cursor <= limit
+            && (left <= limit || only_its_suffix))
+            .then_some((self.preempt_after / 2, left))
     }
 
     /// How many bytes worker `w` may still fetch from `at` before its segment ends (the end

@@ -170,7 +170,7 @@ impl RangeProgress for PendingRange<'_> {
         if idle < Duration::from_millis(1500) || received >= size {
             return false;
         }
-        let Some(setup) = self.shared.with_planner(|p| p.local_tail(self.worker)) else {
+        let Some((setup, left)) = self.shared.with_planner(|p| p.local_tail(self.worker)) else {
             return false;
         };
         let local = self
@@ -181,7 +181,9 @@ impl RangeProgress for PendingRange<'_> {
         if local == 0 {
             return false;
         }
-        let local_seconds = setup.as_secs_f64() + size as f64 / local as f64;
+        let overlap = self.write_from - self.start;
+        let local_seconds =
+            setup.as_secs_f64() + left.saturating_add(overlap) as f64 / local as f64;
         idle.as_secs_f64() >= local_seconds
             && (received == 0 || (size - received) as f64 / peer_rate.max(1) as f64 > local_seconds)
     }
