@@ -3,8 +3,10 @@
 mod discovery;
 mod identity;
 mod protocol;
+mod schedule;
 #[cfg(test)]
 mod tests;
+mod transfer;
 mod transport;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -14,34 +16,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, ensure};
 use identity::{Identity, fingerprint};
-use protocol::Job;
+use schedule::{Backoff, DownloadHelpers};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
+use transfer::serve;
 use url::Url;
 
-use mdm_engine::download::{LanPeer, RangeProgress, RangeSource};
+use mdm_engine::download::RangeSource;
 pub use protocol::{PIECE, shareable};
 
-impl RangeSource for Lan {
-    fn range<'a>(
-        &'a self,
-        url: &'a Url,
-        start: u64,
-        end: u64,
-        total: u64,
-        etag: &'a str,
-        progress: &'a mut RangeProgress<'_>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>> {
-        Box::pin(self.fetch(url, start, end, total, etag, |peer| {
-            progress.requesting(peer)
-        }))
-    }
-}
 const PORT: u16 = 48632;
 const FRESH: Duration = Duration::from_secs(13);
 /// Bridge the gap between back-to-back range requests for one download.
@@ -110,7 +95,8 @@ struct Endpoint {
     key: String,
     enabled: bool,
     cancel: CancellationToken,
-    retry: Option<Instant>,
+    retry: Backoff,
+    progress: bool,
 }
 
 impl Endpoint {
@@ -248,7 +234,7 @@ impl Lan {
                 if route.enabled != enabled {
                     route.cancel.cancel();
                     route.cancel = session.cancel.child_token();
-                    route.retry = None;
+                    route.retry = Backoff::default();
                     route.enabled = enabled;
                 }
             }
@@ -316,51 +302,8 @@ impl Lan {
             .assistance_at(Instant::now())
     }
 
-    async fn fetch(
-        &self,
-        url: &Url,
-        start: u64,
-        end: u64,
-        total: u64,
-        etag: &str,
-        mut report: impl FnMut(Option<LanPeer>) + Send,
-    ) -> Option<Vec<u8>> {
-        let job = Job {
-            url: url.clone(),
-            start,
-            end,
-            total,
-            etag: etag.to_owned(),
-        };
-        job.len().ok()?;
-        let s = self.current.lock().unwrap().clone()?;
-        // Try an alternative route once before the engine takes the piece locally.
-        let deadline = tokio::time::Instant::now() + protocol::DEADLINE;
-        for _ in 0..2 {
-            report(None);
-            let (identity, lease) = s.reserve()?;
-            let result = tokio::select! {
-                _ = lease.cancel.cancelled() => continue,
-                result = tokio::time::timeout_at(deadline, fetch_peer(&identity, &lease, &job, |peer| report(Some(peer)))) => result,
-            };
-            if let Ok(Ok(bytes)) = result {
-                if let Some(p) = s.book.lock().unwrap().peers.get_mut(&lease.id) {
-                    for r in &mut p.routes {
-                        r.busy = false;
-                    }
-                }
-                return Some(bytes);
-            }
-            if let Some(p) = s.book.lock().unwrap().peers.get_mut(&lease.id)
-                && let Some(r) = p
-                    .routes
-                    .iter_mut()
-                    .find(|r| r.local == lease.route.local && r.socket == lease.route.socket)
-            {
-                r.retry = Some(Instant::now() + Duration::from_secs(5));
-            }
-        }
-        None
+    pub fn for_download(&self) -> Arc<dyn RangeSource> {
+        Arc::new(DownloadHelpers::new(self.clone()))
     }
 }
 
@@ -414,39 +357,12 @@ struct Lease {
     public: [u8; 32],
     route: Endpoint,
     cancel: CancellationToken,
+    rate: Option<u64>,
+    machines: usize,
     _permit: OwnedSemaphorePermit,
 }
 
 impl Session {
-    fn reserve(&self) -> Option<(Arc<Identity>, Lease)> {
-        let b = self.book.lock().unwrap();
-        let identity = b.identity.clone()?;
-        for (id, p) in &b.peers {
-            let Some(route) = p.routes.iter().find(|r| {
-                r.enabled
-                    && !r.busy
-                    && r.seen.elapsed() < FRESH
-                    && r.retry.is_none_or(|t| t <= Instant::now())
-            }) else {
-                continue;
-            };
-            if let Ok(permit) = p.slot.clone().try_acquire_owned() {
-                return Some((
-                    identity,
-                    Lease {
-                        id: id.clone(),
-                        name: p.name.clone(),
-                        public: p.public,
-                        route: route.clone(),
-                        cancel: route.cancel.clone(),
-                        _permit: permit,
-                    },
-                ));
-            }
-        }
-        None
-    }
-
     fn accepts_at(&self, local: Ipv4Addr, remote: Ipv4Addr) -> HashSet<String> {
         self.book
             .lock()
@@ -514,93 +430,5 @@ impl Drop for Incoming<'_> {
         }
         drop(book);
         (self.session.wake)();
-    }
-}
-
-async fn fetch_peer(
-    identity: &Identity,
-    peer: &Lease,
-    job: &Job,
-    sent: impl FnOnce(LanPeer),
-) -> Result<Vec<u8>> {
-    let addr = peer.route.socket.into();
-    let sock = TcpSocket::new_v4()?;
-    sock.bind((peer.route.local, 0).into())?;
-    let mut channel = tokio::time::timeout(Duration::from_secs(4), async {
-        identity::Channel::open(
-            sock.connect(addr).await?,
-            identity.handshake(Some(&peer.public))?,
-            |key| key == peer.public,
-        )
-        .await
-    })
-    .await??;
-    let json = serde_json::to_vec(job)?;
-    ensure!(json.len() <= 8192);
-    channel.send(&json).await?;
-    sent(LanPeer {
-        name: peer.name.clone(),
-        address: *peer.route.socket.ip(),
-    });
-    ensure!(channel.receive(1).await? == [1]);
-    let n = job.len()?;
-    let mut data = Vec::with_capacity(n);
-    while data.len() < n {
-        let frame = channel
-            .receive((n - data.len()).min(identity::CHUNK))
-            .await?;
-        ensure!(!frame.is_empty());
-        data.extend_from_slice(&frame);
-    }
-    Ok(data)
-}
-
-async fn serve<F: Future<Output = Result<Vec<u8>>> + Send>(
-    s: &Session,
-    identity: &Identity,
-    stream: TcpStream,
-    allowed: HashSet<String>,
-    get: impl FnOnce(Job, Arc<mdm_engine::limiter::Limiter>) -> F,
-) -> Result<()> {
-    let (std::net::SocketAddr::V4(local), std::net::SocketAddr::V4(remote)) =
-        (stream.local_addr()?, stream.peer_addr()?)
-    else {
-        anyhow::bail!("expected IPv4");
-    };
-    let (mut channel, job) = tokio::time::timeout(Duration::from_secs(4), async {
-        let mut channel = identity::Channel::open(stream, identity.handshake(None)?, |key| {
-            allowed.contains(&fingerprint(key))
-        })
-        .await?;
-        let job: Job = serde_json::from_slice(&channel.receive(8192).await?)?;
-        job.len()?;
-        Ok::<_, anyhow::Error>((channel, job))
-    })
-    .await??;
-    let Some(active) = s.admit(
-        &fingerprint(channel.peer()),
-        *local.ip(),
-        *remote.ip(),
-        &job.url,
-    ) else {
-        channel.send(&[0]).await?;
-        return Ok(());
-    };
-    let mut unexpected = [0u8; 1];
-    let work = async {
-        let bytes = tokio::select! {
-            _ = channel.socket.read(&mut unexpected) => return Ok(()),
-            data = get(job, s.rate.clone()) => data?,
-        };
-        channel.send(&[1]).await?;
-        for chunk in bytes.chunks(identity::CHUNK) {
-            channel.send(chunk).await?;
-        }
-        channel.socket.shutdown().await?;
-        Ok(())
-    };
-    tokio::select! {
-        _ = active.stop.cancelled() => Ok(()),
-        result = tokio::time::timeout(protocol::DEADLINE,work) => result?,
     }
 }

@@ -12,6 +12,8 @@ use url::{Position, Url};
 
 pub use mdm_engine::download::HELPER_PIECE as PIECE;
 use mdm_engine::limiter::Limiter;
+pub(super) const INITIAL_PIECE: u64 = 2 << 20;
+pub(super) type ByteUpdates = Option<tokio::sync::watch::Sender<u64>>;
 pub const DEADLINE: Duration = Duration::from_secs(45);
 
 #[derive(Serialize, Deserialize)]
@@ -21,6 +23,9 @@ pub(crate) struct Job {
     pub end: u64, // exclusive
     pub total: u64,
     pub etag: String,
+    /// Both ends opt into the progress frames. Absent in requests from older coordinators.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub progress: bool,
 }
 
 pub fn shareable(url: &Url) -> bool {
@@ -60,8 +65,9 @@ impl Job {
     pub fn len(&self) -> Result<usize> {
         ensure!(shareable(&self.url) && self.start < self.end && self.end <= self.total);
         let n = self.end - self.start;
+        let limit = if self.progress { PIECE } else { INITIAL_PIECE };
         ensure!(
-            n <= PIECE
+            n <= limit
                 && self.etag.len() >= 2
                 && self.etag.len() <= 512
                 && self.etag.starts_with('"')
@@ -74,7 +80,12 @@ impl Job {
     }
 }
 
-pub async fn download(job: Job, proxy: Proxy, limit: std::sync::Arc<Limiter>) -> Result<Vec<u8>> {
+pub(super) async fn download(
+    job: Job,
+    proxy: Proxy,
+    limit: std::sync::Arc<Limiter>,
+    updates: ByteUpdates,
+) -> Result<Vec<u8>> {
     job.len()?;
     let host = job.url.host_str().unwrap();
     let port = job.url.port_or_known_default().unwrap();
@@ -86,12 +97,17 @@ pub async fn download(job: Job, proxy: Proxy, limit: std::sync::Arc<Limiter>) ->
         !ips.is_empty(),
         "origin resolved to no public IPv4 addresses"
     );
-    request_range(&job, &ips, &proxy, &limit).await
+    request_range(&job, &ips, &proxy, &limit, updates).await
 }
 
 #[cfg(test)]
-pub(super) async fn download_at(job: &Job, ips: &[SocketAddr], limit: &Limiter) -> Result<Vec<u8>> {
-    request_range(job, ips, &Proxy::None, limit).await
+pub(super) async fn download_at(
+    job: &Job,
+    ips: &[SocketAddr],
+    limit: &Limiter,
+    updates: ByteUpdates,
+) -> Result<Vec<u8>> {
+    request_range(job, ips, &Proxy::None, limit, updates).await
 }
 
 pub(super) async fn request_range(
@@ -99,6 +115,7 @@ pub(super) async fn request_range(
     ips: &[SocketAddr],
     proxy: &Proxy,
     limit: &Limiter,
+    updates: ByteUpdates,
 ) -> Result<Vec<u8>> {
     let len = job.len()?;
     let transport = super::transport::connect(&job.url, ips, proxy).await?;
@@ -145,6 +162,7 @@ pub(super) async fn request_range(
             .exact()
             .is_none_or(|n| n == len as u64)
     );
+    let mut last_report = None::<tokio::time::Instant>;
     let mut data = Vec::with_capacity(len);
     while let Some(frame) = resp.body_mut().frame().await {
         let Ok(chunk) = frame?.into_data() else {
@@ -153,6 +171,14 @@ pub(super) async fn request_range(
         ensure!(chunk.len() <= len - data.len());
         limit.acquire(chunk.len() as u64).await;
         data.extend_from_slice(&chunk);
+        if let Some(tx) = &updates
+            && !chunk.is_empty()
+            && (last_report.is_none_or(|at| at.elapsed() >= Duration::from_millis(250))
+                || data.len() == len)
+        {
+            tx.send_replace(data.len() as u64);
+            last_report = Some(tokio::time::Instant::now());
+        }
     }
     ensure!(len == data.len());
     Ok(data)

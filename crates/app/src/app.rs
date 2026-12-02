@@ -4679,7 +4679,7 @@ impl App {
             && context.cookies.is_none()
             && context.post.is_none()
         {
-            opts.lan = self.lan.clone().map(|lan| std::sync::Arc::new(lan) as _);
+            opts.lan = self.lan.as_ref().map(mdm_lan::Lan::for_download);
         }
         let kept = self.kept_answers.remove(&id);
         // The file's own remembered limit, else the Speed Limiter's.

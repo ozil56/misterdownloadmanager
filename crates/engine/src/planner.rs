@@ -28,6 +28,8 @@ pub struct Segment {
     pub cursor: u64,
     /// `[cursor, reserved)` is claimed by the worker and being written.
     pub reserved: u64,
+    /// Exclusive end of an outstanding LAN range. Only received bytes advance reserved/cursor.
+    loan_end: Option<u64>,
     /// Exclusive end; moves down when the segment is split.
     pub end: u64,
     pub worker: Option<WorkerId>,
@@ -38,6 +40,10 @@ pub struct Segment {
 }
 
 impl Segment {
+    fn split_from(&self) -> u64 {
+        self.loan_end.unwrap_or(self.reserved).max(self.reserved)
+    }
+
     fn unclaimed(&self) -> u64 {
         self.end - self.reserved
     }
@@ -125,6 +131,7 @@ impl Planner {
                 start: s.start,
                 cursor: s.cursor,
                 reserved: s.cursor,
+                loan_end: None,
                 end: s.end,
                 worker: None,
                 receiving: false,
@@ -201,6 +208,7 @@ impl Planner {
                 s.start == a
                     && s.worker.is_some()
                     && !s.receiving
+                    && s.loan_end.is_none()
                     && s.unclaimed() > 0
                     && s.given_at.is_none_or(|t| t.elapsed() >= self.preempt_after)
             })
@@ -214,14 +222,15 @@ impl Planner {
             .segs
             .iter()
             .enumerate()
-            .max_by_key(|(i, s)| (s.unclaimed(), std::cmp::Reverse(*i)))?;
-        let half = seg.unclaimed() / 2;
+            .max_by_key(|(i, s)| (s.end - s.split_from(), std::cmp::Reverse(*i)))?;
+        let split_from = seg.split_from();
+        let half = (seg.end - split_from) / 2;
         if half < self.min_split {
             return None;
         }
-        let mut mid = seg.reserved + half;
+        let mut mid = split_from + half;
         let aligned = mid - mid % ALIGN;
-        if aligned >= seg.reserved + self.min_split {
+        if aligned >= split_from + self.min_split {
             mid = aligned;
         }
         let end = seg.end;
@@ -233,6 +242,32 @@ impl Planner {
             written: 0,
             preempted: None,
         })
+    }
+
+    /// Protect only the bytes lent out. The suffix is still available to local workers.
+    pub(crate) fn lend(&mut self, w: WorkerId, from: u64, end: u64) -> Option<u64> {
+        let seg = self
+            .segs
+            .iter_mut()
+            .find(|s| s.worker == Some(w) && s.reserved == from)?;
+        let end = end.min(seg.loan_end.unwrap_or(seg.end));
+        if end <= from {
+            return None;
+        }
+        seg.loan_end = Some(end);
+        Some(end)
+    }
+
+    pub(crate) fn reclaim(&mut self, w: WorkerId) {
+        if let Some(seg) = self.segs.iter_mut().find(|s| s.worker == Some(w)) {
+            seg.loan_end = None;
+        }
+    }
+
+    /// For the last small piece the local connection can take over when it has finished its work.
+    pub(crate) fn local_tail(&self, w: WorkerId) -> Option<std::time::Duration> {
+        (self.holds(w) && self.active_workers() == 1 && self.size - self.downloaded() <= 2 << 20)
+            .then_some(self.preempt_after / 2)
     }
 
     /// How many bytes worker `w` may still fetch from `at` before its segment ends (the end
@@ -252,6 +287,9 @@ impl Planner {
         }
         let n = len.min(s.unclaimed());
         s.reserved += n;
+        if s.loan_end.is_some_and(|end| s.reserved >= end) {
+            s.loan_end = None;
+        }
         if n > 0 {
             s.receiving = true;
         }
@@ -278,6 +316,7 @@ impl Planner {
         if let Some(s) = self.segs.iter_mut().find(|s| s.worker == Some(w)) {
             s.worker = None;
             s.reserved = s.cursor;
+            s.loan_end = None;
             s.receiving = false;
         }
     }
@@ -298,7 +337,7 @@ impl Planner {
         let Some(next) = self.segs.get(i + 1).copied() else {
             return false;
         };
-        if next.start != self.segs[i].end || next.reserved > next.start {
+        if next.start != self.segs[i].end || next.reserved > next.start || next.loan_end.is_some() {
             return false;
         }
         self.segs[i].end = next.end;
@@ -313,7 +352,11 @@ impl Planner {
         let Some(first) = self.segs.first().copied() else {
             return false;
         };
-        if first.worker != Some(w) || self.segs[1..].iter().any(|s| s.cursor > s.start) {
+        if first.worker != Some(w)
+            || self.segs[1..]
+                .iter()
+                .any(|s| s.cursor > s.start || s.loan_end.is_some())
+        {
             return false;
         }
         self.segs = vec![Segment {
@@ -329,6 +372,7 @@ impl Planner {
         s.worker = Some(w);
         s.receiving = false;
         s.given_at = Some(std::time::Instant::now());
+        s.loan_end = None;
         s.reserved = s.cursor;
         Assignment {
             from: s.cursor,
@@ -344,6 +388,7 @@ fn fresh(start: u64, end: u64, worker: Option<WorkerId>) -> Segment {
         start,
         cursor: start,
         reserved: start,
+        loan_end: None,
         end,
         worker,
         receiving: false,

@@ -96,7 +96,7 @@ pub trait RangeSource: std::fmt::Debug + Send + Sync {
         end: u64,
         total: u64,
         etag: &'a str,
-        progress: &'a mut RangeProgress<'_>,
+        progress: &'a mut dyn RangeProgress,
     ) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>>;
 }
 
@@ -115,14 +115,26 @@ pub struct LanProgress {
     pub returned: u64,
 }
 
-/// Reports the device handling a range. Dropping it clears the pending request.
-pub struct RangeProgress<'a> {
-    shared: &'a Shared,
-    worker: WorkerId,
+/// Feedback and scheduling for one worker's offered range. A provider may choose a shorter
+/// prefix before requesting it. A reply must still contain that whole prefix.
+pub trait RangeProgress: Send + Sync {
+    fn requesting(&mut self, peer: Option<LanPeer>);
+    fn limit_to(&mut self, end: u64, machines: usize) -> Option<u64>;
+    fn local_tail(&self) -> bool;
+    fn prefer_local(&self, received: u64, idle: Duration, peer_rate: u64) -> bool;
 }
 
-impl RangeProgress<'_> {
-    pub fn requesting(&mut self, peer: Option<LanPeer>) {
+struct PendingRange<'a> {
+    shared: &'a Shared,
+    worker: WorkerId,
+    start: u64,      // includes resume overlap
+    write_from: u64, // first unwritten byte
+    end: u64,
+    delivered: bool,
+}
+
+impl RangeProgress for PendingRange<'_> {
+    fn requesting(&mut self, peer: Option<LanPeer>) {
         let mut view = self.shared.view.lock().unwrap();
         if let Some(lan) = &mut view.lan {
             if let Some(peer) = peer {
@@ -133,7 +145,51 @@ impl RangeProgress<'_> {
         }
     }
 
+    fn limit_to(&mut self, end: u64, machines: usize) -> Option<u64> {
+        let end = self.shared.with_planner(|p| {
+            // Keep roughly two rounds of work available to the participating machines.
+            let left = p.size() - p.downloaded();
+            let share = (left / (2 * machines.max(1) as u64)).max(1 << 20);
+            p.lend(
+                self.worker,
+                self.write_from,
+                end.min(self.start.saturating_add(share)),
+            )
+        })?;
+        self.end = end;
+        Some(end)
+    }
+
+    fn local_tail(&self) -> bool {
+        self.shared
+            .with_planner(|p| p.local_tail(self.worker).is_some())
+    }
+
+    fn prefer_local(&self, received: u64, idle: Duration, peer_rate: u64) -> bool {
+        let size = self.end - self.start;
+        if idle < Duration::from_millis(1500) || received >= size {
+            return false;
+        }
+        let Some(setup) = self.shared.with_planner(|p| p.local_tail(self.worker)) else {
+            return false;
+        };
+        let local = self
+            .shared
+            .best_speed
+            .load(Ordering::Relaxed)
+            .min(self.shared.limiter.get().unwrap_or(u64::MAX));
+        if local == 0 {
+            return false;
+        }
+        let local_seconds = setup.as_secs_f64() + size as f64 / local as f64;
+        idle.as_secs_f64() >= local_seconds
+            && (received == 0 || (size - received) as f64 / peer_rate.max(1) as f64 > local_seconds)
+    }
+}
+
+impl PendingRange<'_> {
     fn complete(&mut self, bytes: u64) {
+        self.delivered = true;
         let mut view = self.shared.view.lock().unwrap();
         if let Some(lan) = &mut view.lan
             && let Some(peer) = lan.pending.remove(&self.worker)
@@ -144,14 +200,18 @@ impl RangeProgress<'_> {
     }
 }
 
-impl Drop for RangeProgress<'_> {
+impl Drop for PendingRange<'_> {
     fn drop(&mut self) {
+        if !self.delivered {
+            self.shared.with_planner(|p| p.reclaim(self.worker));
+        }
+        // A delivered loan stays protected until receive() claims its bytes or the worker stops.
         self.requesting(None);
     }
 }
 
 /// Maximum bytes on loan to one helper in a single request.
-pub const HELPER_PIECE: u64 = 2 << 20;
+pub const HELPER_PIECE: u64 = 8 << 20;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -5105,10 +5165,14 @@ async fn receive_all(
                     to = to.min(from - overlap + cap);
                 }
                 let start = from - overlap;
-                if let Some((data, end)) = helper_range(ctx, id, target, start, to).await? {
+                if let Some((data, end)) = helper_range(ctx, id, target, start, from, to).await? {
                     to = end;
                     Body::Lan(Some(data.into()))
                 } else {
+                    let Some(room) = request_end(ctx, id, from).filter(|end| *end > from) else {
+                        return Ok(None);
+                    };
+                    to = to.min(room);
                     request(ctx, target, start, to).await?
                 }
             }
@@ -5144,6 +5208,7 @@ async fn helper_range(
     id: WorkerId,
     target: &Target,
     start: u64,
+    write_from: u64,
     end: u64,
 ) -> Result<Option<(Vec<u8>, u64)>, Error> {
     let Some(lan) = &ctx.opts.lan else {
@@ -5173,14 +5238,22 @@ async fn helper_range(
     };
     let Some(etag) = etag else { return Ok(None) };
     let end = end.min(start.saturating_add(HELPER_PIECE));
-    let mut progress = RangeProgress {
+    let Some(end) = ctx.shared.with_planner(|p| p.lend(id, write_from, end)) else {
+        return Ok(None);
+    };
+    let mut progress = PendingRange {
         shared: &ctx.shared,
         worker: id,
+        start,
+        write_from,
+        end,
+        delivered: false,
     };
     let data = tokio::select! {
         _ = ctx.cancel.cancelled() => return Err(Error::Cancelled),
         data = lan.range(&target.url,start,end,ctx.size,&etag,&mut progress) => data,
     };
+    let end = progress.end;
     let data = data.filter(|d| d.len() as u64 == end - start);
     if data.is_some() {
         progress.complete(end - start);
@@ -6299,7 +6372,7 @@ async fn receive(
                 if checked.elapsed() >= Duration::from_millis(500) {
                     checked = std::time::Instant::now();
                     ctx.shared.conn(id, |c| c.speed = pace.speed());
-                    note_best(ctx, &pace);
+                    note_best(ctx, &pace, !matches!(body, Body::Lan(_)));
                     if should_shed(ctx, id, &pace, out.next()) {
                         out.finish(&mut pace).await?;
                         return Err(Error::SlowConnection);
@@ -6323,7 +6396,7 @@ async fn receive(
         };
         match complete {
             Some(end) => {
-                note_best(ctx, &pace);
+                note_best(ctx, &pace, !matches!(body, Body::Lan(_)));
                 // A segment another connection shortened leaves an HTTP body far from its end
                 // (dropped); an FTP session is kept either way.
                 if err.is_none() && (out.pos >= to || matches!(body, Body::Ftp(_))) {
@@ -6636,8 +6709,8 @@ fn rate(bytes: u64, d: Duration) -> u64 {
 
 /// Remember the speed of a response that ran long enough (`BEST_AFTER`, 256 KiB) to say what
 /// this server can do over one connection, and what the connections bring together.
-fn note_best(ctx: &Ctx, pace: &Pace) {
-    if let Some(speed) = yardstick(pace.received, pace.started.elapsed()) {
+fn note_best(ctx: &Ctx, pace: &Pace, local: bool) {
+    if local && let Some(speed) = yardstick(pace.received, pace.started.elapsed()) {
         ctx.shared.best_speed.fetch_max(speed, Ordering::Relaxed);
     }
     note_link(&ctx.shared);

@@ -23,6 +23,8 @@ struct Beacon {
     #[serde(skip_serializing_if = "Option::is_none")]
     legacy: Option<String>,
     busy: bool,
+    #[serde(default)]
+    progress: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -136,6 +138,7 @@ fn observe(s: &Session, own: &[u8], from: Ipv4Addr, nics: &[Interface], packet: 
     {
         r.seen = Instant::now();
         r.busy = beacon.busy;
+        r.progress = beacon.progress;
     } else if p.routes.len() < 16 {
         p.routes.push(Endpoint {
             local: nic.ip,
@@ -147,7 +150,8 @@ fn observe(s: &Session, own: &[u8], from: Ipv4Addr, nics: &[Interface], packet: 
             seen: Instant::now(),
             busy: beacon.busy,
             cancel: s.cancel.child_token(),
-            retry: None,
+            retry: Default::default(),
+            progress: beacon.progress,
         });
     }
 }
@@ -275,6 +279,7 @@ impl Bindings {
             public: STANDARD.encode(identity.public),
             legacy: identity.legacy.clone(),
             busy,
+            progress: true,
         })?;
         let mut errors = Vec::new();
         for nic in active {
@@ -339,8 +344,8 @@ async fn accept(s: Arc<Session>, identity: Arc<Identity>, nic: Interface, tcp: T
             let _permit = permit;
             tokio::select! {
                 _ = s.cancel.cancelled() => {},
-                _ = super::serve(&s, &identity, stream, allowed, |job, limit| {
-                    super::protocol::download(job, (s.proxy)(), limit)
+                _ = super::serve(&s, &identity, stream, allowed, |job, limit, updates| {
+                    super::protocol::download(job, (s.proxy)(), limit, updates)
                 }) => {},
             }
         });
@@ -392,6 +397,7 @@ mod tests {
             public: STANDARD.encode(helper.public),
             legacy: None,
             busy: false,
+            progress: true,
         })
         .unwrap();
         for ip in ["192.168.2.20", "10.1.1.20", "10.20.1.1"] {
@@ -407,9 +413,9 @@ mod tests {
         assert!(rows.iter().all(|r| r.enabled));
         let slow = &rows[1];
         let fast = &rows[0];
-        let (_, lease) = s.reserve().unwrap();
+        let (_, lease) = s.reserve(&Default::default()).unwrap();
         assert_eq!(lease.route.key, slow.key);
-        assert!(s.reserve().is_none());
+        assert!(s.reserve(&Default::default()).is_none());
         // A new beacon must preserve the running lease's cancellation token.
         observe(&s, &me.public, slow.address, &nics, &packet);
         config.peers.insert(slow.key.clone(), false);
@@ -417,7 +423,7 @@ mod tests {
         lan.configure(&restored, false);
         assert!(lease.cancel.is_cancelled());
         drop(lease);
-        let (_, other) = s.reserve().unwrap();
+        let (_, other) = s.reserve(&Default::default()).unwrap();
         assert_eq!(other.route.key, fast.key);
         assert!(s.accepts_at(nics[0].ip, slow.address).is_empty());
         assert!(s.accepts_at(nics[0].ip, fast.address).is_empty());
@@ -450,16 +456,16 @@ mod tests {
         observe(&s, &me.public, "10.1.1.77".parse().unwrap(), &nics, &packet);
         assert_eq!(lan.snapshot().rows[0].key, fast.key);
         assert!(!lan.snapshot().rows[0].enabled);
-        assert!(s.reserve().is_none());
+        assert!(s.reserve(&Default::default()).is_none());
         // A saved decision also survives a fresh process with empty discovery state.
         let fresh = Arc::new(crate::tests::session(me.clone(), &[]));
         *lan.current.lock().unwrap() = Some(fresh.clone());
         lan.configure(&config, false);
         observe(&fresh, &me.public, fast.address, &nics, &packet);
-        assert!(fresh.reserve().is_none());
+        assert!(fresh.reserve(&Default::default()).is_none());
         config.peers.insert(fast.key.clone(), true);
         lan.configure(&config, false);
-        assert!(fresh.reserve().is_some());
+        assert!(fresh.reserve(&Default::default()).is_some());
         lan.configure(&Config::default(), false);
         assert!(fresh.cancel.is_cancelled());
         assert!(lan.snapshot().rows.is_empty());
@@ -495,6 +501,7 @@ mod tests {
             public: STANDARD.encode(peer.public),
             legacy: None,
             busy: false,
+            progress: true,
         })
         .unwrap();
         let mut config = Config {
@@ -516,7 +523,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].address, fast);
         assert!(s.accepts_at(nics[0].ip, slow).is_empty());
-        let (_, outgoing) = s.reserve().unwrap();
+        let (_, outgoing) = s.reserve(&Default::default()).unwrap();
         let incoming = s
             .admit(
                 &fingerprint(&peer.public),
@@ -533,9 +540,12 @@ mod tests {
         assert!(s.accepts_at(nics[1].ip, fast).is_empty());
         assert_eq!(lan.snapshot().rows.len(), 1);
         assert_eq!(lan.snapshot().rows[0].address, slow);
-        assert!(s.reserve().is_none());
+        assert!(s.reserve(&Default::default()).is_none());
         drop((incoming, outgoing));
-        assert_eq!(s.reserve().unwrap().1.route.local, nics[0].ip);
+        assert_eq!(
+            s.reserve(&Default::default()).unwrap().1.route.local,
+            nics[0].ip
+        );
     }
 
     #[tokio::test]

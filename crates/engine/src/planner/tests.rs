@@ -433,3 +433,42 @@ proptest! {
         world.finish();
     }
 }
+
+#[test]
+fn a_loan_protects_its_prefix_without_becoming_saved_progress() {
+    let mut p = Planner::new(32 * MB, MB);
+    p.assign(0, None).unwrap();
+    let a = p.assign(1, None).unwrap();
+    assert_eq!(p.lend(1, a.from, a.from + 8 * MB), Some(24 * MB));
+    assert!(!p.absorb_next(0));
+    assert!(!p.make_single(0));
+    for w in 2..16 {
+        if let Some(next) = p.assign(w, Some(a.from)) {
+            assert!(next.to <= a.from || next.from >= 24 * MB);
+            assert_ne!(next.preempted, Some(1));
+        }
+    }
+    assert_eq!(p.downloaded(), 0);
+    let saved = p.save();
+    assert!(saved.iter().all(|s| s.cursor == s.start));
+    let restored = Planner::resume(32 * MB, MB, &saved).unwrap();
+    assert!(restored.segments().iter().all(|s| s.loan_end.is_none()));
+    p.reclaim(1);
+    assert_eq!(p.assign(20, Some(a.from)).unwrap().preempted, Some(1));
+    check_invariants(&p);
+}
+
+#[test]
+fn a_shorter_loan_releases_its_suffix_and_is_held_until_the_actual_write() {
+    let mut p = Planner::new(16 * MB, MB);
+    p.assign(0, None);
+    let a = p.assign(1, None).unwrap();
+    p.lend(1, a.from, a.to).unwrap();
+    let end = p.lend(1, a.from, a.from + 2 * MB).unwrap();
+    assert!(p.lend(1, a.from + 1, end).is_none());
+    assert_eq!(p.claim(1, a.from, end - a.from), Claim::Granted(2 * MB));
+    assert_eq!(p.downloaded(), 0);
+    p.commit(1, end);
+    assert_eq!(p.downloaded(), 2 * MB);
+    assert!(p.segments().iter().all(|s| s.loan_end.is_none()));
+}
