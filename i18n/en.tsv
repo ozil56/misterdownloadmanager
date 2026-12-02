@@ -3739,6 +3739,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Slovenia	Slovenia
+#. text in a download's progress window
+	Small file, downloading locally	Small file, downloading locally
 #. text in a dialog box
 #. button in the Download complete window: opens a menu of how long no Download complete window shows (30 minutes, 1 hour...)
 	Snooze	Snooze

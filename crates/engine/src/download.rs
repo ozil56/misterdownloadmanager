@@ -212,6 +212,8 @@ impl Drop for PendingRange<'_> {
 
 /// Maximum bytes on loan to one helper in a single request.
 pub const HELPER_PIECE: u64 = 8 << 20;
+/// Files at or below this total size download entirely on the requesting computer.
+pub const LAN_LOCAL_ONLY_MAX_SIZE: u64 = 4 << 20;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -5215,6 +5217,7 @@ async fn helper_range(
         return Ok(None);
     };
     if id == 0
+        || ctx.size <= LAN_LOCAL_ONLY_MAX_SIZE
         || end.saturating_sub(start) < 128 * 1024
         || ctx.ftp.is_some()
         || ctx.browser.is_some()

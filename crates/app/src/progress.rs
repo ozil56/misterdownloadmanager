@@ -3,7 +3,7 @@
 
 use egui::{Color32, Pos2, Ui, ViewportId, vec2};
 use mdm_engine::Snapshot;
-use mdm_engine::download::{ConnStatus, LanPeer, LanProgress};
+use mdm_engine::download::{ConnStatus, LAN_LOCAL_ONLY_MAX_SIZE, LanPeer, LanProgress};
 
 use crate::dialogs::display_path;
 use crate::model::{self, Item, Status, size3};
@@ -558,9 +558,19 @@ impl Progress {
             (Some(f), Some(t)) => (drawn.done / t as f64).clamp(0.0, 1.0).min(f),
             _ => 0.0,
         };
-        let lan = snap.and_then(|s| s.lan.as_ref());
-        let lan_status = if let Some(lan) = lan {
-            Some(lan_status(lan))
+        let lan_status = if let Some(snap) = snap
+            && let Some(lan) = snap.lan.as_ref()
+        {
+            Some(
+                if snap
+                    .size
+                    .is_some_and(|size| size <= LAN_LOCAL_ONLY_MAX_SIZE)
+                {
+                    crate::i18n::t("Small file, downloading locally").to_owned()
+                } else {
+                    lan_status(lan)
+                },
+            )
         } else if lan_enabled
             && snap.is_some()
             && item.torrent.is_none()

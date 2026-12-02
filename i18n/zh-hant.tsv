@@ -5069,6 +5069,8 @@
 #. a country's name (where a download's server is)
 #, machine
 	Slovenia	斯洛維尼亞
+#. LAN cooperation status in the progress window
+	Small file, downloading locally	小檔案由本機下載
 #. text in a dialog box
 #. button in the Download complete window: opens a menu of how long no Download complete window shows (30 minutes, 1 hour...)
 #, machine

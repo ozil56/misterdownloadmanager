@@ -150,6 +150,18 @@ async fn lan_pieces_and_local_retry_produce_the_same_file() {
         },
         ..fast_opts()
     };
+    let cutoff = mdm_engine::download::LAN_LOCAL_ONLY_MAX_SIZE;
+    let local_origin = server("rate=4M").await;
+    let (local_log, size) = fetch(
+        &local_origin,
+        &format!("/gen/{cutoff}/small.bin?seed=7"),
+        7,
+        opts.clone(),
+    )
+    .await;
+    assert_eq!(size, cutoff);
+    assert!(local_log.iter().any(|r| r.status == 206));
+    assert_eq!(helpers.0.load(Ordering::SeqCst), 0);
     let s = server("rate=4M").await;
     let (log, size) = fetch(&s, "/gen/32M/test.bin?seed=7", 7, opts).await;
     assert_eq!(size, 32 << 20);

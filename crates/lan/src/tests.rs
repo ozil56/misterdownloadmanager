@@ -910,7 +910,7 @@ async fn idle_local_connection_finishes_a_stalled_tail_before_the_first_byte_tim
     ));
     let dir = tempfile::tempdir().unwrap();
     let request = Request {
-        url: origin.url("/gen/4M/tail.bin").parse().unwrap(),
+        url: origin.url("/gen/8M/tail.bin").parse().unwrap(),
         headers: Default::default(),
         dest: Destination::Dir(dir.path().into()),
     };
@@ -940,7 +940,7 @@ async fn idle_local_connection_finishes_a_stalled_tail_before_the_first_byte_tim
     .await
     .unwrap();
     let out = outcome.unwrap();
-    let mut expected = vec![0; 4 << 20];
+    let mut expected = vec![0; 8 << 20];
     content::fill(0, 0, &mut expected);
     assert!(std::fs::read(out.path).unwrap() == expected);
     assert_eq!(source.1.load(Ordering::Relaxed), 0);
