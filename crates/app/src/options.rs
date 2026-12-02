@@ -3581,6 +3581,7 @@ impl OptionsDialog {
                 .collect();
             egui::ScrollArea::vertical()
                 .id_salt("lan-local-subnets")
+                .auto_shrink([false, false])
                 .show(&mut subnet_ui, |ui| {
                     for subnet in subnets {
                         let ips = status
@@ -6080,7 +6081,17 @@ mod tests {
                         (fast, vec!["10.22.0.1".parse().unwrap()]),
                         (slow, vec!["10.6.0.1".parse().unwrap()]),
                     ]
-                    .into(),
+                    .into_iter()
+                    .chain((60..68).map(|n| {
+                        (
+                            mdm_lan::Subnet {
+                                network: std::net::Ipv4Addr::new(10, n, 0, 0),
+                                prefix: 16,
+                            },
+                            vec![std::net::Ipv4Addr::new(10, n, 22, 4)],
+                        )
+                    }))
+                    .collect(),
                     rows: if dialog.s.lan.networks.contains(&fast) {
                         vec![mdm_lan::Row {
                             key: "device@10.22.0.0/16".into(),
@@ -6099,8 +6110,22 @@ mod tests {
                 dialog.lan_lists(ui, Pos2::ZERO, status);
             });
             out.textures_delta.clear();
+            out.shapes
         };
         frame(Vec::new());
+        let mut right_edge_scrollbar = false;
+        for _ in 0..5 {
+            right_edge_scrollbar |= frame(Vec::new()).iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(bar)
+                    if bar.rect.min.x > 385.0 && bar.rect.max.x <= 408.0
+                        && bar.rect.min.y >= 133.0 && bar.rect.max.y <= 215.0
+                        && bar.rect.width() <= 20.0 && bar.rect.height() >= 70.0)
+            });
+        }
+        assert!(
+            right_edge_scrollbar,
+            "the subnet list's scrollbar fills its right edge"
+        );
         let mut click = |pos: Pos2| {
             frame(vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {

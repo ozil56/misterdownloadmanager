@@ -50,6 +50,7 @@ pub(super) fn session(identity: Arc<Identity>, peers: &[Arc<Identity>]) -> Sessi
                     cancel: CancellationToken::new(),
                     retry: Default::default(),
                     progress: true,
+                    direct: false,
                 }],
                 slot: Arc::new(Semaphore::new(1)),
             },

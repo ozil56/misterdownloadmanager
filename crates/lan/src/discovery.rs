@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket as Sender};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +11,11 @@ use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Semaphore;
 
-use super::{Book, Endpoint, FRESH, Identity, PORT, Peer, Session, fingerprint};
+use super::{Book, Endpoint, FRESH, Identity, PORT, Peer, Session, Subnet, fingerprint};
+
+const SCAN_TICK: Duration = Duration::from_millis(125);
+const SCAN_BATCH: usize = 64;
+const RESCAN: Duration = Duration::from_secs(180);
 
 // A beacon carries only this installation's public identity and availability. Use the
 // datagram's source for its address, never an address or port supplied in its contents.
@@ -25,6 +29,41 @@ struct Beacon {
     busy: bool,
     #[serde(default)]
     progress: bool,
+    // The wildcard UDP listener needs the target to select the local interface for a
+    // routed datagram. Addresses of peers still come exclusively from the socket.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direct: Option<Direct>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum Direct {
+    Probe(Ipv4Addr),
+    Reply(Ipv4Addr),
+}
+
+impl Beacon {
+    fn new(identity: &Identity, name: &str) -> Self {
+        Self {
+            mdm_lan: 2,
+            name: name.to_owned(),
+            public: STANDARD.encode(identity.public),
+            legacy: identity.legacy.clone(),
+            busy: false,
+            progress: true,
+            direct: None,
+        }
+    }
+
+    fn send_direct(&mut self, sender: &Sender, message: Direct, port: u16) {
+        let addr = match message {
+            Direct::Probe(addr) | Direct::Reply(addr) => addr,
+        };
+        self.direct = Some(message);
+        if let Ok(data) = serde_json::to_vec(self) {
+            let _ = sender.send_to(&data, (addr, port));
+        }
+        self.direct = None;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -34,23 +73,50 @@ struct Interface {
 }
 
 impl Interface {
-    fn subnet(self) -> super::Subnet {
-        super::Subnet {
-            network: self.network(),
-            prefix: self.mask.count_ones(),
+    fn subnet(self) -> Subnet {
+        Subnet::cooperation(self.ip, self.mask.count_ones())
+    }
+
+    fn on_link(self) -> Subnet {
+        Subnet::containing(self.ip, self.mask.count_ones())
+    }
+
+    fn broadcast(self) -> Option<Ipv4Addr> {
+        (self.mask.count_ones() <= 30).then(|| self.on_link().broadcast())
+    }
+}
+
+struct Sweep {
+    cursor: u32,
+    again: Instant,
+}
+
+impl Sweep {
+    fn new() -> Self {
+        Self {
+            cursor: 0,
+            again: Instant::now(),
         }
     }
-    fn network(self) -> Ipv4Addr {
-        (u32::from(self.ip) & self.mask).into()
-    }
-    fn broadcast(self) -> Ipv4Addr {
-        (u32::from(self.ip) | !self.mask).into()
-    }
-    fn contains(self, addr: Ipv4Addr) -> bool {
-        addr.is_private()
-            && (u32::from(addr) & self.mask) == u32::from(self.network())
-            && addr != self.broadcast()
-            && addr != self.network()
+
+    fn next(&mut self, nic: Interface, now: Instant) -> Option<Ipv4Addr> {
+        if now < self.again {
+            return None;
+        }
+        let [a, b, c, d] = nic.ip.octets();
+        let scan = Subnet::containing(nic.ip, 16);
+        while let Ok(offset) = u16::try_from(self.cursor) {
+            self.cursor += 1;
+            // Interleave all /24s so the first probes are spread across the /16.
+            let [host, net] = offset.to_be_bytes();
+            let addr = Ipv4Addr::new(a, b, c.wrapping_add(net), d.wrapping_add(host));
+            if addr != nic.ip && Some(addr) != nic.broadcast() && scan.contains_host(addr) {
+                return Some(addr);
+            }
+        }
+        self.cursor = 0;
+        self.again = now + RESCAN;
+        None
     }
 }
 
@@ -66,8 +132,7 @@ fn interfaces() -> Vec<Interface> {
                 && let Some(mask) = v.netmask
             {
                 let mask = u32::from(mask);
-                if mask.leading_ones() == mask.count_ones() && (1..=30).contains(&mask.count_ones())
-                {
+                if mask != 0 && mask.leading_ones() == mask.count_ones() {
                     out.push(Interface { ip: v.ip, mask });
                 }
             }
@@ -76,46 +141,46 @@ fn interfaces() -> Vec<Interface> {
     out
 }
 
-fn observe(s: &Session, own: &[u8], from: Ipv4Addr, nics: &[Interface], packet: &[u8]) {
-    let Some(nic) = nics
-        .iter()
-        .filter(|n| n.contains(from))
-        .max_by_key(|n| n.mask)
-    else {
-        return;
-    };
-    if nics.iter().any(|n| n.ip == from) || !s.book.lock().unwrap().open.contains(&nic.subnet()) {
-        return;
+fn observe(
+    s: &Session,
+    own: &[u8],
+    from: Ipv4Addr,
+    nics: &[Interface],
+    packet: &[u8],
+) -> Option<Interface> {
+    if nics.iter().any(|n| n.ip == from) {
+        return None;
     }
-    let Ok(beacon) = serde_json::from_slice::<Beacon>(packet) else {
-        return;
-    };
+    let beacon = serde_json::from_slice::<Beacon>(packet).ok()?;
     if beacon.mdm_lan != 2 || beacon.name.len() > 64 || beacon.public.len() != 44 {
-        return;
+        return None;
     }
-    let Some(public): Option<[u8; 32]> = STANDARD
-        .decode(beacon.public)
-        .ok()
-        .and_then(|k| k.try_into().ok())
-    else {
-        return;
-    };
+    let public: [u8; 32] = STANDARD.decode(beacon.public).ok()?.try_into().ok()?;
     if public == own {
-        return;
+        return None;
     }
+    let mut b = s.book.lock().unwrap();
+    let nic = nics
+        .iter()
+        .filter(|n| {
+            let scope = n.subnet();
+            b.open.contains(&scope)
+                && scope.contains_host(from)
+                && match beacon.direct {
+                    Some(Direct::Probe(to) | Direct::Reply(to)) => to == n.ip,
+                    None => n.on_link().contains_host(from),
+                }
+        })
+        .max_by_key(|n| n.mask)
+        .copied()?;
     let id = fingerprint(&public);
-    let network = nic.network();
-    let prefix = nic.mask.count_ones();
+    let Subnet { network, prefix } = nic.subnet();
     let key = super::route_key(&id, network, prefix);
     let legacy = beacon
         .legacy
         .filter(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()));
-    let mut b = s.book.lock().unwrap();
-    if !b.open.contains(&nic.subnet()) {
-        return;
-    }
     if b.peers.len() >= 256 && !b.peers.contains_key(&id) {
-        return;
+        return None;
     }
     let enabled = super::route_enabled(&b.decisions, &key, legacy.as_deref());
     let name: String = beacon
@@ -139,6 +204,7 @@ fn observe(s: &Session, own: &[u8], from: Ipv4Addr, nics: &[Interface], packet: 
         r.seen = Instant::now();
         r.busy = beacon.busy;
         r.progress = beacon.progress;
+        r.direct |= beacon.direct.is_some();
     } else if p.routes.len() < 16 {
         p.routes.push(Endpoint {
             local: nic.ip,
@@ -152,8 +218,10 @@ fn observe(s: &Session, own: &[u8], from: Ipv4Addr, nics: &[Interface], packet: 
             cancel: s.cancel.child_token(),
             retry: Default::default(),
             progress: beacon.progress,
+            direct: beacon.direct.is_some(),
         });
     }
+    matches!(beacon.direct, Some(Direct::Probe(_))).then_some(nic)
 }
 
 fn expire(b: &mut Book) {
@@ -202,15 +270,21 @@ async fn listen(s: &Arc<Session>, dir: &std::path::Path) -> Result<()> {
         .chars()
         .take(16)
         .collect();
+    let mut beacon = Beacon::new(&identity, &name);
     let mut tick = tokio::time::interval(Duration::from_secs(3));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut sweep = tokio::time::interval(SCAN_TICK);
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Windows reports an oversized UDP datagram as a socket error if the buffer is too small.
     let mut buf = vec![0; 65535];
     loop {
         tokio::select! {
             _ = async { tokio::select! { _ = tick.tick() => {}, _ = s.changed.notified() => {} } } => {
                 nics = tokio::task::spawn_blocking(interfaces).await?;
-                bindings.refresh(s, &identity, &name, &nics, PORT).await?;
+                bindings.refresh(s, &identity, &mut beacon, &nics, PORT).await?;
+            }
+            _ = sweep.tick(), if !bindings.listeners.is_empty() => {
+                bindings.scan(s, &mut beacon, PORT);
             }
             packet = async {
                 match &bindings.udp {
@@ -219,7 +293,7 @@ async fn listen(s: &Arc<Session>, dir: &std::path::Path) -> Result<()> {
                 }
             } => {
                 if let (n, SocketAddr::V4(from)) = packet? && n <= 2048 {
-                    observe(s, &identity.public, *from.ip(), &nics, &buf[..n]);
+                    bindings.receive(s, &identity, &mut beacon, *from.ip(), &nics, &buf[..n], PORT);
                 }
             }
         }
@@ -230,6 +304,7 @@ async fn listen(s: &Arc<Session>, dir: &std::path::Path) -> Result<()> {
 struct Bindings {
     udp: Option<UdpSocket>,
     listeners: BTreeMap<Ipv4Addr, Listener>,
+    scan_next: usize,
 }
 
 impl Bindings {
@@ -237,11 +312,11 @@ impl Bindings {
         &mut self,
         s: &Arc<Session>,
         identity: &Arc<Identity>,
-        name: &str,
+        beacon: &mut Beacon,
         nics: &[Interface],
         port: u16,
     ) -> Result<()> {
-        let (open, busy) = {
+        let (open, known) = {
             let mut b = s.book.lock().unwrap();
             let mut local = BTreeMap::<_, Vec<_>>::new();
             for n in nics {
@@ -258,7 +333,14 @@ impl Bindings {
             });
             b.local_networks = local;
             expire(&mut b);
-            (b.open.clone(), b.local_busy || b.incoming.is_some())
+            let mut known = BTreeMap::<_, BTreeSet<_>>::new();
+            for r in b.peers.values().flat_map(|p| &p.routes) {
+                if r.direct && r.seen.elapsed() < FRESH {
+                    known.entry(r.local).or_default().insert(*r.socket.ip());
+                }
+            }
+            beacon.busy = b.local_busy || b.incoming.is_some();
+            (b.open.clone(), known)
         };
         let active: Vec<_> = nics
             .iter()
@@ -273,22 +355,24 @@ impl Bindings {
         } else if self.udp.is_none() {
             self.udp = Some(UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).await?);
         }
-        let data = serde_json::to_vec(&Beacon {
-            mdm_lan: 2,
-            name: name.to_owned(),
-            public: STANDARD.encode(identity.public),
-            legacy: identity.legacy.clone(),
-            busy,
-            progress: true,
-        })?;
+        let data = serde_json::to_vec(beacon)?;
         let mut errors = Vec::new();
         for nic in active {
             if let std::collections::btree_map::Entry::Vacant(entry) = self.listeners.entry(nic.ip)
             {
-                match TcpListener::bind((nic.ip, port)).await {
-                    Ok(tcp) => {
+                let sockets = async {
+                    let tcp = TcpListener::bind((nic.ip, port)).await?;
+                    let sender = Sender::bind((nic.ip, 0))?;
+                    sender.set_nonblocking(true)?;
+                    Ok::<_, std::io::Error>((tcp, sender))
+                }
+                .await;
+                match sockets {
+                    Ok((tcp, sender)) => {
                         entry.insert(Listener {
                             nic,
+                            sender,
+                            sweep: Sweep::new(),
                             task: tokio::spawn(accept(s.clone(), identity.clone(), nic, tcp)),
                         });
                     }
@@ -300,21 +384,79 @@ impl Bindings {
             }
             // A settings change can arrive while a listener is being bound.
             let book = s.book.lock().unwrap();
-            if book.open.contains(&nic.subnet())
+            if !book.open.contains(&nic.subnet()) || s.cancel.is_cancelled() {
+                continue;
+            }
+            if let Some(broadcast) = nic.broadcast()
                 && let Ok(sender) = Sender::bind((nic.ip, 0))
                 && sender.set_broadcast(true).is_ok()
                 && sender.set_ttl(1).is_ok()
             {
-                let _ = sender.send_to(&data, (nic.broadcast(), port));
+                let _ = sender.send_to(&data, (broadcast, port));
+            }
+            // Refresh both sides of known unicast routes at the normal beacon interval.
+            if let Some(addresses) = known.get(&nic.ip) {
+                let sender = &self.listeners[&nic.ip].sender;
+                for &addr in addresses {
+                    beacon.send_direct(sender, Direct::Probe(addr), port);
+                }
             }
         }
         s.book.lock().unwrap().error = errors.join(", ");
         Ok(())
     }
+
+    fn scan(&mut self, s: &Session, beacon: &mut Beacon, port: u16) {
+        let book = s.book.lock().unwrap();
+        if s.cancel.is_cancelled() {
+            return;
+        }
+        let now = Instant::now();
+        beacon.busy = book.local_busy || book.incoming.is_some();
+        let mut active: Vec<_> = self
+            .listeners
+            .values_mut()
+            .filter(|l| book.open.contains(&l.nic.subnet()) && now >= l.sweep.again)
+            .collect();
+        if active.is_empty() {
+            return;
+        }
+        for _ in 0..SCAN_BATCH {
+            let i = self.scan_next % active.len();
+            self.scan_next = self.scan_next.wrapping_add(1);
+            let listener = &mut active[i];
+            if let Some(addr) = listener.sweep.next(listener.nic, now) {
+                beacon.send_direct(&listener.sender, Direct::Probe(addr), port);
+            }
+        }
+    }
+
+    fn receive(
+        &self,
+        s: &Session,
+        identity: &Identity,
+        beacon: &mut Beacon,
+        from: Ipv4Addr,
+        nics: &[Interface],
+        packet: &[u8],
+        port: u16,
+    ) {
+        if let Some(nic) = observe(s, &identity.public, from, nics, packet)
+            && let Some(listener) = self.listeners.get(&nic.ip)
+        {
+            let book = s.book.lock().unwrap();
+            if book.open.contains(&nic.subnet()) && !s.cancel.is_cancelled() {
+                beacon.busy = book.local_busy || book.incoming.is_some();
+                beacon.send_direct(&listener.sender, Direct::Reply(from), port);
+            }
+        }
+    }
 }
 
 struct Listener {
     nic: Interface,
+    sender: Sender,
+    sweep: Sweep,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -329,7 +471,7 @@ async fn accept(s: Arc<Session>, identity: Arc<Identity>, nic: Interface, tcp: T
         let SocketAddr::V4(remote) = remote else {
             continue;
         };
-        if !nic.contains(*remote.ip()) {
+        if !nic.subnet().contains_host(*remote.ip()) {
             continue;
         }
         let allowed = s.accepts_at(nic.ip, *remote.ip());
@@ -356,6 +498,199 @@ async fn accept(s: Arc<Session>, identity: Arc<Identity>, nic: Interface, tcp: T
 mod tests {
     use super::*;
     use crate::{Config, Lan};
+
+    #[test]
+    fn a_narrow_mask_scans_the_whole_sixteen_and_can_start_again() {
+        let nic = Interface {
+            ip: "10.60.22.4".parse().unwrap(),
+            mask: Subnet::mask(24),
+        };
+        assert_eq!(nic.subnet().to_string(), "10.60.0.0/16");
+        assert_eq!(nic.broadcast().unwrap().to_string(), "10.60.22.255");
+        let mut scan = Sweep::new();
+        let now = Instant::now();
+        let mut addresses = BTreeSet::new();
+        for _ in 0..255 {
+            let addr = scan.next(nic, now).unwrap();
+            assert_eq!(addr.octets()[..2], [10, 60]);
+            assert_eq!(addr.octets()[3], 4);
+            assert!(addresses.insert(addr));
+        }
+        while let Some(addr) = scan.next(nic, now) {
+            assert!(addresses.insert(addr));
+        }
+        assert_eq!(addresses.len(), 65_532); // /16 usable addresses, except our IP and broadcast.
+        assert!(addresses.contains(&"10.60.240.127".parse().unwrap()));
+        assert!(addresses.contains(&"10.60.23.255".parse().unwrap()));
+        assert!(scan.next(nic, now + RESCAN / 2).is_none());
+        assert_eq!(scan.next(nic, now + RESCAN), "10.60.23.4".parse().ok());
+    }
+
+    #[test]
+    fn saved_subnets_and_device_blocks_follow_the_expanded_scope() {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "networks": [
+                {"network": "10.60.22.0", "prefix": 24},
+                {"network": "10.60.36.0", "prefix": 23},
+                {"network": "10.22.0.0", "prefix": 16}
+            ],
+            "peers": {
+                "device@10.60.22.0/24": false,
+                "device@10.60.36.0/23": true,
+                "device@10.22.0.0/16": true,
+                "other@10.60.0.0/16": true,
+                "other@10.60.22.0/24": false,
+                "legacy": false
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            config
+                .networks
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["10.22.0.0/16", "10.60.0.0/16"]
+        );
+        assert_eq!(
+            config.peers,
+            [
+                ("device@10.60.0.0/16".into(), false),
+                ("device@10.22.0.0/16".into(), true),
+                ("other@10.60.0.0/16".into(), true),
+                ("legacy".into(), false)
+            ]
+            .into()
+        );
+        let saved = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&saved).unwrap(), config);
+    }
+
+    // These hosts allow binding any address in 127/8 without adding loopback aliases.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test]
+    async fn a_unicast_sweep_discovers_both_sides_and_allows_cross_subnet_tcp() {
+        use crate::identity::Channel;
+        use tokio::net::TcpSocket;
+        use tokio::time::timeout;
+        // Distinct loopback addresses make this deterministic without touching the real LAN.
+        let a = Interface {
+            ip: "127.0.22.4".parse().unwrap(),
+            mask: Subnet::mask(24),
+        };
+        let b = Interface {
+            ip: "127.0.37.4".parse().unwrap(),
+            mask: Subnet::mask(24),
+        };
+        assert!(!a.on_link().contains_host(b.ip) && !b.on_link().contains_host(a.ip));
+        let dir = tempfile::tempdir().unwrap();
+        let a_id = Arc::new(Identity::load(&dir.path().join("a")).unwrap());
+        let b_id = Arc::new(Identity::load(&dir.path().join("b")).unwrap());
+        let a_session = Arc::new(crate::tests::session(a_id.clone(), &[]));
+        let b_session = Arc::new(crate::tests::session(b_id.clone(), &[]));
+        a_session.book.lock().unwrap().open.insert(a.subnet());
+        b_session.book.lock().unwrap().open.insert(b.subnet());
+        let a_udp = UdpSocket::bind((a.ip, 0)).await.unwrap();
+        let port = a_udp.local_addr().unwrap().port();
+        let b_udp = UdpSocket::bind((b.ip, port)).await.unwrap();
+        let mut a_bindings = Bindings {
+            udp: Some(a_udp),
+            ..Default::default()
+        };
+        let mut b_bindings = Bindings {
+            udp: Some(b_udp),
+            ..Default::default()
+        };
+        let mut a_beacon = Beacon::new(&a_id, "a");
+        let mut b_beacon = Beacon::new(&b_id, "b");
+        a_bindings
+            .refresh(&a_session, &a_id, &mut a_beacon, &[a], port)
+            .await
+            .unwrap();
+        b_bindings
+            .refresh(&b_session, &b_id, &mut b_beacon, &[b], port)
+            .await
+            .unwrap();
+
+        // A target in another /16 or one aimed at a different local IP cannot register.
+        let mut probe = Beacon::new(&a_id, "a");
+        let sender_outside = "127.1.37.4".parse().unwrap();
+        probe.direct = Some(Direct::Probe(b.ip));
+        let packet = serde_json::to_vec(&probe).unwrap();
+        assert!(observe(&b_session, &b_id.public, sender_outside, &[b], &packet).is_none());
+        probe.direct = Some(Direct::Probe(a.ip));
+        let packet = serde_json::to_vec(&probe).unwrap();
+        assert!(observe(&b_session, &b_id.public, a.ip, &[b], &packet).is_none());
+        assert!(b_session.book.lock().unwrap().peers.is_empty());
+
+        a_bindings.scan(&a_session, &mut a_beacon, port);
+        let mut packet = [0; 2048];
+        let (n, from) = timeout(
+            Duration::from_secs(2),
+            b_bindings.udp.as_ref().unwrap().recv_from(&mut packet),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(from.ip(), a.ip);
+        b_bindings.receive(
+            &b_session,
+            &b_id,
+            &mut b_beacon,
+            a.ip,
+            &[b],
+            &packet[..n],
+            port,
+        );
+        let (n, from) = timeout(
+            Duration::from_secs(2),
+            a_bindings.udp.as_ref().unwrap().recv_from(&mut packet),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(from.ip(), b.ip);
+        a_bindings.receive(
+            &a_session,
+            &a_id,
+            &mut a_beacon,
+            b.ip,
+            &[a],
+            &packet[..n],
+            port,
+        );
+        assert_eq!(
+            a_session.accepts_at(a.ip, b.ip),
+            [fingerprint(&b_id.public)].into()
+        );
+        assert_eq!(
+            b_session.accepts_at(b.ip, a.ip),
+            [fingerprint(&a_id.public)].into()
+        );
+        let (_, lease) = a_session.reserve(&Default::default()).unwrap();
+        assert_eq!(lease.route.local, a.ip);
+        assert_eq!(lease.route.subnet(), a.subnet());
+        assert_eq!(*lease.route.socket.ip(), b.ip);
+
+        // Use the production TCP listener to authenticate exactly the route discovered above.
+        let client = TcpSocket::new_v4().unwrap();
+        client.bind((a.ip, 0).into()).unwrap();
+        let stream = timeout(Duration::from_secs(2), client.connect((b.ip, port).into()))
+            .await
+            .unwrap()
+            .unwrap();
+        let channel = timeout(
+            Duration::from_secs(2),
+            Channel::open(stream, a_id.handshake(Some(&b_id.public)).unwrap(), |key| {
+                key == b_id.public
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(channel.peer(), &b_id.public);
+    }
 
     #[tokio::test]
     async fn subnets_have_independent_decisions_and_share_one_machine_slot() {
@@ -391,24 +726,16 @@ mod tests {
             ..Default::default()
         };
         lan.configure(&config, false);
-        let packet = serde_json::to_vec(&Beacon {
-            mdm_lan: 2,
-            name: "helper".into(),
-            public: STANDARD.encode(helper.public),
-            legacy: None,
-            busy: false,
-            progress: true,
-        })
-        .unwrap();
+        let packet = serde_json::to_vec(&Beacon::new(&helper, "helper")).unwrap();
         for ip in ["192.168.2.20", "10.1.1.20", "10.20.1.1"] {
-            observe(&s, &me.public, ip.parse().unwrap(), &nics, &packet);
+            assert!(observe(&s, &me.public, ip.parse().unwrap(), &nics, &packet).is_none());
         }
         let rows = lan.snapshot().rows;
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].network.to_string(), "10.1.1.0");
+        assert_eq!(rows[0].network.to_string(), "10.1.0.0");
         assert_eq!(
             (rows[1].network.to_string(), rows[1].prefix),
-            ("192.168.2.0".into(), 23)
+            ("192.168.0.0".into(), 16)
         );
         assert!(rows.iter().all(|r| r.enabled));
         let slow = &rows[1];
@@ -417,7 +744,7 @@ mod tests {
         assert_eq!(lease.route.key, slow.key);
         assert!(s.reserve(&Default::default()).is_none());
         // A new beacon must preserve the running lease's cancellation token.
-        observe(&s, &me.public, slow.address, &nics, &packet);
+        let _ = observe(&s, &me.public, slow.address, &nics, &packet);
         config.peers.insert(slow.key.clone(), false);
         let restored = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         lan.configure(&restored, false);
@@ -453,7 +780,7 @@ mod tests {
         assert!(other.cancel.is_cancelled() && incoming.stop.is_cancelled());
         drop((other, incoming));
         s.book.lock().unwrap().peers.clear();
-        observe(&s, &me.public, "10.1.1.77".parse().unwrap(), &nics, &packet);
+        let _ = observe(&s, &me.public, "10.1.1.77".parse().unwrap(), &nics, &packet);
         assert_eq!(lan.snapshot().rows[0].key, fast.key);
         assert!(!lan.snapshot().rows[0].enabled);
         assert!(s.reserve(&Default::default()).is_none());
@@ -461,7 +788,7 @@ mod tests {
         let fresh = Arc::new(crate::tests::session(me.clone(), &[]));
         *lan.current.lock().unwrap() = Some(fresh.clone());
         lan.configure(&config, false);
-        observe(&fresh, &me.public, fast.address, &nics, &packet);
+        let _ = observe(&fresh, &me.public, fast.address, &nics, &packet);
         assert!(fresh.reserve(&Default::default()).is_none());
         config.peers.insert(fast.key.clone(), true);
         lan.configure(&config, false);
@@ -495,22 +822,14 @@ mod tests {
             },
         ];
         let (slow, fast) = ("10.6.1.20".parse().unwrap(), "10.22.1.20".parse().unwrap());
-        let packet = serde_json::to_vec(&Beacon {
-            mdm_lan: 2,
-            name: "peer".into(),
-            public: STANDARD.encode(peer.public),
-            legacy: None,
-            busy: false,
-            progress: true,
-        })
-        .unwrap();
+        let packet = serde_json::to_vec(&Beacon::new(&peer, "peer")).unwrap();
         let mut config = Config {
             enabled: true,
             ..Default::default()
         };
         let scan = || {
             for ip in [slow, fast] {
-                observe(&s, &me.public, ip, &nics, &packet);
+                let _ = observe(&s, &me.public, ip, &nics, &packet);
             }
         };
         lan.configure(&config, false);
@@ -570,15 +889,16 @@ mod tests {
             .unwrap()
             .port();
         let mut bindings = Bindings::default();
+        let mut beacon = Beacon::new(&me, "device");
         bindings
-            .refresh(&s, &me, "device", &nics, port)
+            .refresh(&s, &me, &mut beacon, &nics, port)
             .await
             .unwrap();
         assert_eq!(s.book.lock().unwrap().local_networks.len(), 2);
         assert!(bindings.udp.is_none() && bindings.listeners.is_empty());
         s.book.lock().unwrap().open.insert(nics[0].subnet());
         bindings
-            .refresh(&s, &me, "device", &nics, port)
+            .refresh(&s, &me, &mut beacon, &nics, port)
             .await
             .unwrap();
         assert!(bindings.udp.is_some());
@@ -591,7 +911,7 @@ mod tests {
             .unwrap();
         s.book.lock().unwrap().open.clear();
         bindings
-            .refresh(&s, &me, "device", &nics, port)
+            .refresh(&s, &me, &mut beacon, &nics, port)
             .await
             .unwrap();
         assert!(bindings.udp.is_none() && bindings.listeners.is_empty());

@@ -37,8 +37,10 @@ const ASSISTANCE_LINGER: Duration = Duration::from_millis(750);
 pub struct Config {
     pub enabled: bool,
     /// Only these explicitly selected local networks may participate.
+    #[serde(deserialize_with = "saved_networks")]
     pub networks: BTreeSet<Subnet>,
     /// Decisions for device@network/prefix. Old whole-device blocks are inherited.
+    #[serde(deserialize_with = "saved_decisions")]
     pub peers: BTreeMap<String, bool>,
 }
 
@@ -46,6 +48,80 @@ pub struct Config {
 pub struct Subnet {
     pub network: Ipv4Addr,
     pub prefix: u32,
+}
+
+impl Subnet {
+    fn containing(ip: Ipv4Addr, prefix: u32) -> Self {
+        Self {
+            network: (u32::from(ip) & Self::mask(prefix)).into(),
+            prefix,
+        }
+    }
+
+    fn mask(prefix: u32) -> u32 {
+        u32::MAX << (32 - prefix)
+    }
+
+    fn broadcast(self) -> Ipv4Addr {
+        (u32::from(self.network) | !Self::mask(self.prefix)).into()
+    }
+
+    fn contains_host(self, ip: Ipv4Addr) -> bool {
+        Self::containing(ip, self.prefix) == self && ip != self.network && ip != self.broadcast()
+    }
+
+    fn cooperation(ip: Ipv4Addr, prefix: u32) -> Self {
+        // Stay inside the private address block even on an unusually broad interface.
+        let private_prefix = match ip.octets() {
+            [10, ..] => 8,
+            [172, 16..=31, ..] => 12,
+            [192, 168, ..] => 16,
+            _ => 1,
+        };
+        Self::containing(ip, prefix.clamp(private_prefix, 16))
+    }
+}
+
+fn saved_networks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<Subnet>, D::Error> {
+    Ok(BTreeSet::<Subnet>::deserialize(d)?
+        .into_iter()
+        .filter(|net| (1..=32).contains(&net.prefix))
+        .map(|net| Subnet::cooperation(net.network, net.prefix))
+        .collect())
+}
+
+fn saved_decisions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, bool>, D::Error> {
+    let mut decisions = BTreeMap::new();
+    let mut migrated = BTreeMap::new();
+    for (key, enabled) in BTreeMap::<String, bool>::deserialize(d)? {
+        let old = key.rsplit_once('@').and_then(|(id, net)| {
+            let (network, prefix) = net.split_once('/')?;
+            let subnet = Subnet {
+                network: network.parse().ok()?,
+                prefix: prefix.parse().ok()?,
+            };
+            if !(1..=32).contains(&subnet.prefix) {
+                return None;
+            }
+            let scope = Subnet::cooperation(subnet.network, subnet.prefix);
+            (scope != subnet).then(|| route_key(id, scope.network, scope.prefix))
+        });
+        if let Some(new_key) = old {
+            migrated
+                .entry(new_key)
+                .and_modify(|allowed| *allowed &= enabled)
+                .or_insert(enabled);
+        } else {
+            decisions.insert(key, enabled);
+        }
+    }
+    // A saved choice for the whole scope wins. When narrower choices merge, keep any block.
+    for (key, enabled) in migrated {
+        decisions.entry(key).or_insert(enabled);
+    }
+    Ok(decisions)
 }
 
 impl std::fmt::Display for Subnet {
@@ -97,6 +173,7 @@ struct Endpoint {
     cancel: CancellationToken,
     retry: Backoff,
     progress: bool,
+    direct: bool,
 }
 
 impl Endpoint {
