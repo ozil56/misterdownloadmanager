@@ -1020,6 +1020,9 @@
 #. group box title in the Options window
 #. Options → Sites Logins: group box title: yt-dlp signs in to video sites with a browser's cookies
 	Cookies for video sites	Cookies for video sites
+#. text in the Options window
+#. tab title: cooperating with other computers on the local network
+	Cooperation	Cooperation
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Copied to the clipboard.	Copied to the clipboard.
 #. button in the Help menu's windows (About, updates, shortcuts, Tell a friend)
@@ -3312,9 +3315,6 @@
 #. text in a dialog box
 #. {category} = a category name such as "Music" (keep the braces as they are)
 	Remember this path for "{category}" category	Remember this path for "{category}" category
-#. text in the Options window
-#. tab title: control MDM from a phone or another computer on the local network
-	Remote	Remote
 #. button in the Options window; text in remote.rs; button in rssdlg.rs
 #. verb: remove the item
 #. remote control page (on a phone): button: remove a download from the list

@@ -185,13 +185,15 @@ Archives (zip, 7z, rar, tar, gz, xz), and [Link grabber](link-grabber.md).
 - **Accept Click'n'Load from web pages (port 9666)** (off by default) — a link site's Click'n'Load button sends its links to MDM's Link grabber. See [Click'n'Load](link-grabber.md#clicknload).
 - **Folders: 3 levels deep, types:** — how many levels of subfolders Link grabber reads when you give it an FTP folder or a web server's folder listing (0 to 10; 0 is the folder's own files), and which file types it keeps from them (as on the File types page, `ISO ZIP R0*`; empty keeps every type). See [Folders](link-grabber.md#folders).
 
-## Remote
+## Cooperation
 
-Turn on **Discover and help other MDM computers** to participate in LAN downloads.
-Select the local subnets you want to share. The switch and all new subnets are off by default.
-MDM remembers your choices when the switch is turned off and on. The table lists other
-participating computers by subnet. Select a connection and click **Disable connection**
-or **Enable connection**. MDM remembers each device and subnet across restarts.
+Turn on **Discover and help other MDM computers** to participate in LAN downloads. The switch is
+off by default. MDM selects the subnet automatically if only one is available. If there are several,
+select at least one before clicking **OK**. MDM remembers your choices when you turn the switch
+off and on. The table shows **Scanning...** while discovery runs and lists participating
+computers as they are found. After the scan, the heading changes to **Discovered computers**.
+Select a connection and click **Disable connection** or **Enable connection**. MDM remembers each
+device and subnet across restarts.
 
 ## Elsewhere
 

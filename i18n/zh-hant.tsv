@@ -1176,7 +1176,7 @@
 #. remote control page (on a phone): what the ".torrent file" button does (screen readers)
 #, machine
 	Choose a .torrent file	選擇 .torrent 檔案
-#. Options → Remote
+#. Options → Cooperation
 	Choose a collaboration subnet, usually the fastest local network	選擇協作網段，通常是最快的本機區域網路
 #. message or event log entry in the main window
 #. title of the file dialog of View → Font → Choose a font file
@@ -1355,6 +1355,8 @@
 #. Options → Sites Logins: group box title: yt-dlp signs in to video sites with a browser's cookies
 #, machine
 	Cookies for video sites	視訊網站的 Cookie
+#. tab title: cooperating with other computers on the local network
+	Cooperation	協同
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #, machine
 	Copied to the clipboard.	已複製到剪貼簿。
@@ -4502,10 +4504,6 @@
 #, machine
 	Remember this path for "{category}" category	記住「{category}」類別的路徑
 #. text in the Options window
-#. tab title: control MDM from a phone or another computer on the local network
-#, machine
-	Remote	遠端
-#. text in the Options window
 #. Options page title: control MDM from a phone or another computer on the local network
 #, machine
 	Remote control	遠端控制
@@ -4697,7 +4695,7 @@
 #. the trailing ... means it is still going on: keep it
 #, machine
 	Saving...	正在儲存...
-#. Options → Remote
+#. Options → Cooperation
 	Scanning...	正在掃描中...
 #. tab in the Scheduler window
 #. noun: tab title; when the queue starts and stops
@@ -4727,7 +4725,7 @@
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #, machine
 	Select all downloads	選取所有下載
-#. Options → Remote
+#. Options → Cooperation
 	Select at least one collaboration subnet, or turn off LAN cooperation.	請至少選擇一個協作網段，或關閉區域網路協同下載。
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #, machine

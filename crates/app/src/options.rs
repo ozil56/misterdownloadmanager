@@ -153,8 +153,8 @@ fn set_rule_rows(s: &mut Settings, rows: &[RuleRow]) {
         .collect();
 }
 
-/// Options → Remote's page number (the tabs' numbers).
-const REMOTE_PAGE: usize = 11;
+/// Options → Cooperation's page number (the tabs' numbers).
+const COOPERATION_PAGE: usize = 11;
 /// Test browser integration: from a check's line to the path under it (#818).
 const DETAIL_H: f32 = 18.0;
 /// What the Sites Logins list shows in place of a password: the same for every one; nothing
@@ -555,7 +555,7 @@ impl OptionsDialog {
                     7 => self.accounts(ui, o),
                     9 => self.regional(ui, o),
                     10 => self.archives(ui, o),
-                    REMOTE_PAGE => self.remote_page(ui, o),
+                    COOPERATION_PAGE => self.cooperation_page(ui, o),
                     8 => self.sounds(ui, o),
                     _ => self.regional(ui, o),
                 }
@@ -3562,14 +3562,14 @@ impl OptionsDialog {
             && local.len() > 1
             && !local.keys().any(|n| self.s.lan.networks.contains(n))
         {
-            self.page = REMOTE_PAGE;
+            self.page = COOPERATION_PAGE;
             self.sub = Some(Sub::LanSubnetRequired);
             return Outcome::Open;
         }
         Outcome::Done(())
     }
 
-    fn remote_page(&mut self, ui: &mut Ui, o: Pos2) {
+    fn cooperation_page(&mut self, ui: &mut Ui, o: Pos2) {
         let p = ui.painter().clone();
         let title = crate::i18n::mark("LAN cooperation");
         let w = winui::text_width_font(&p, winui::tahoma_bold(), title);
@@ -3685,10 +3685,7 @@ impl OptionsDialog {
             })
             .collect();
         let scanning = self.s.lan.enabled
-            && (started_scanning
-                || status.scanning.iter().any(|n| {
-                    status.local_networks.contains_key(n) && self.s.lan.networks.contains(n)
-                }));
+            && (started_scanning || !self.s.lan.networks.is_disjoint(&status.scanning));
         self.device_rows.name = if scanning {
             crate::i18n::t("Scanning...")
         } else {
@@ -5569,7 +5566,7 @@ fn tab_row(
 /// The two-row tab strip and the page frame; returns the page clicked.
 fn tabs(ui: &mut Ui, o: Pos2, page: usize) -> Option<usize> {
     // (page, label, x0, x1, label x): the rows never move sideways, only swap front and back.
-    // Remote (#141, ours) joins the first row, which is sized by its labels since.
+    // Cooperation joins the first row, which is sized by its labels.
     const G: [(usize, &str, f32, f32, f32); 6] = [
         // i18n: tab title: general settings
         (0, crate::i18n::mark("General"), 8.0, 82.0, 26.0),
@@ -5582,9 +5579,9 @@ fn tabs(ui: &mut Ui, o: Pos2, page: usize) -> Option<usize> {
         // i18n: tab title: connection settings
         (4, crate::i18n::mark("Connection"), 330.0, 419.0, 349.0),
         (
-            REMOTE_PAGE,
-            // i18n: tab title: control MDM from a phone or another computer on the local network
-            crate::i18n::mark("Remote"),
+            COOPERATION_PAGE,
+            // i18n: tab title: cooperating with other computers on the local network
+            crate::i18n::mark("Cooperation"),
             380.0,
             419.0,
             390.0,
@@ -5610,10 +5607,10 @@ fn tabs(ui: &mut Ui, o: Pos2, page: usize) -> Option<usize> {
     let p = ui.painter().clone();
     let border = winui::HEADER_LINE();
     let (g, pr) = (tab_row(&p, &G, false), tab_row(&p, &P, false));
-    let first_row = page < 5 || page == REMOTE_PAGE;
+    let first_row = page < 5 || page == COOPERATION_PAGE;
     let (front, back): (&[_], &[_]) = if first_row { (&g, &pr) } else { (&pr, &g) };
     let mut clicked = None;
-    // The pages' order on the strip (Remote closes the first row), for the arrows and for a
+    // The pages' order on the strip (Cooperation closes the first row), for the arrows and for a
     // screen reader's "tab n of 12" (#1407).
     const ORDER: [usize; 12] = [0, 1, 2, 3, 4, 11, 5, 6, 7, 8, 9, 10];
     // The strip as one tab list in the accessibility tree, the tabs its children: UI Automation
@@ -6166,7 +6163,7 @@ mod tests {
         dialog.s.lan.enabled = true;
         assert!(matches!(dialog.confirm_lan(&local), Outcome::Open));
         assert!(dialog.s.lan.networks.is_empty());
-        assert_eq!(dialog.page, REMOTE_PAGE);
+        assert_eq!(dialog.page, COOPERATION_PAGE);
         assert!(matches!(dialog.sub.take(), Some(Sub::LanSubnetRequired)));
         dialog.s.lan.networks.insert(mdm_lan::Subnet {
             network: "10.6.0.0".parse().unwrap(),
@@ -6466,7 +6463,7 @@ mod tests {
 
     /// #1407: the strip is one tab list holding the twelve tabs: the count is the strip's (UI
     /// Automation and AT-SPI read a tab's "of n" from its container, never from the tab), each
-    /// tab's place the pages' order on the strip (Remote closes the first row).
+    /// tab's place the pages' order on the strip (Cooperation closes the first row).
     #[test]
     fn the_strip_is_a_tab_list_of_twelve() {
         use egui::accesskit::Role;
@@ -6504,14 +6501,14 @@ mod tests {
                 "every tab is the tab list's child"
             );
         }
-        // The pages' order on the strip, Remote closing the first row.
+        // The pages' order on the strip, Cooperation closing the first row.
         let expected = [
             ("General", 0),
             ("File types", 1),
             ("Save to", 2),
             ("Downloads", 3),
             ("Connection", 4),
-            ("Remote", 5),
+            ("Cooperation", 5),
             ("Proxy / Socks", 6),
             ("Sites Logins", 7),
             ("Accounts", 8),

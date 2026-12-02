@@ -3993,7 +3993,7 @@ impl App {
                     "archives" => 10,
                     "sounds" => 8,
                     "regional" => 9,
-                    "remote" | "pair" => 11,
+                    "cooperation" | "remote" | "pair" => 11,
                     // Downloads → Customize "Download progress" dialog → Edit... (#1041).
                     "progress" => 3,
                     _ => 0,
@@ -14477,7 +14477,7 @@ impl App {
                 }
             }
         }
-        // The Remote tab applies participation and route changes immediately.
+        // The Cooperation tab applies participation and route changes immediately.
         if let Some(config) = self.options.as_ref().map(|d| d.lan_config())
             && *config != self.settings.lan
         {

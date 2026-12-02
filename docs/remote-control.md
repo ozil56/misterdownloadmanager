@@ -6,7 +6,7 @@ its progress, and pause, start or remove downloads. Your phone opens a small pag
 itself serves; nothing is installed on the phone, and no outside service is involved.
 
 This fork serves the web remote in [headless server mode](server.md).
-The desktop Remote tab controls [LAN download cooperation](options.md#remote).
+Open the desktop **Cooperation** tab for [LAN download cooperation](options.md#cooperation).
 
 ## Pair your phone
 
