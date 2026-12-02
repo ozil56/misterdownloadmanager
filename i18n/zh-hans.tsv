@@ -2661,6 +2661,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Kyrgyzstan	吉尔吉斯斯坦
+#. File Properties for a completed download
+	LAN assisted transfer:	局域网协助传输：
 #. LAN cooperation
 	LAN cooperation	局域网协同下载
 #. LAN cooperation in the download progress window
@@ -3576,6 +3578,8 @@
 #. text in a download's Properties window
 #, machine
 	not one server (peers, or a helper's)	非单一服务器（节点或帮助程序）
+#. File Properties for a completed download
+	Not recorded	未记录
 #. text in debrid.rs
 #. Options → Accounts: the service doesn't take this file host (shouldn't happen when signing in)
 #, machine

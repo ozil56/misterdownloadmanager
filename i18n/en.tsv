@@ -1896,7 +1896,7 @@
 	Helpers...	Helpers...
 #. text in the Options window
 	Helping is paused while local downloads or network limits are active.	Helping is paused while local downloads or network limits are active.
-#. message or event log entry in the main window; text in the Options window
+#. message or event log entry in the main window; text in the Options window; text in the tray icon's menu
 	Helping {peer} download a file.	Helping {peer} download a file.
 #. text in the queues
 #. what the computer does when the queue is done (verb: hibernate it)
@@ -2185,7 +2185,9 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Kyrgyzstan	Kyrgyzstan
-#. message or event log entry in the main window; text in the Options window; text in a download's progress window
+#. text in a download's Properties window
+	LAN assisted transfer:	LAN assisted transfer:
+#. text in the Options window; text in a download's progress window; text in the tray icon's menu
 	LAN cooperation	LAN cooperation
 #. text in a download's progress window
 	LAN cooperation is unavailable for this download	LAN cooperation is unavailable for this download
@@ -2886,6 +2888,8 @@
 	Not now? Get them later from Tasks → Download video from a page.	Not now? Get them later from Tasks → Download video from a page.
 #. text in a download's Properties window
 	not one server (peers, or a helper's)	not one server (peers, or a helper's)
+#. text in a download's Properties window
+	Not recorded	Not recorded
 #. text in debrid.rs
 #. Options → Accounts: the service doesn't take this file host (shouldn't happen when signing in)
 	not supported by this service	not supported by this service

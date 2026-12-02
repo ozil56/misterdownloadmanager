@@ -423,11 +423,21 @@ mod tests {
         assert!(s.accepts_at(nics[0].ip, fast.address).is_empty());
         assert!(!s.accepts_at(nics[1].ip, fast.address).is_empty());
         assert!(
-            s.admit(&id, nics[0].ip, slow.address, "example.org")
-                .is_none()
+            s.admit(
+                &id,
+                nics[0].ip,
+                slow.address,
+                &"https://example.org/file".parse().unwrap()
+            )
+            .is_none()
         );
         let incoming = s
-            .admit(&id, nics[1].ip, fast.address, "example.org")
+            .admit(
+                &id,
+                nics[1].ip,
+                fast.address,
+                &"https://example.org/file".parse().unwrap(),
+            )
             .unwrap();
         config.peers.insert(slow.key.clone(), true);
         lan.configure(&config, false);
@@ -512,7 +522,7 @@ mod tests {
                 &fingerprint(&peer.public),
                 nics[1].ip,
                 fast,
-                "origin.example",
+                &"https://origin.example/file".parse().unwrap(),
             )
             .unwrap();
         config.networks.clear();

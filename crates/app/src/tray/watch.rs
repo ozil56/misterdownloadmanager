@@ -105,12 +105,21 @@ pub fn rescue(seen: Option<Seen>, now: Instant) -> bool {
         })
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct Balloon {
+    pub id: u64,
+    pub title: String,
+    pub message: String,
+}
+
 /// The shell, as the watcher's thread asks it (Windows: `win32::tray_icon_ask`; tests: a fake).
 pub trait Port: Send + 'static {
     /// Ask about the icon (it may wait, for ever).
     fn ask(&mut self) -> Shell;
     /// Set the icon's tip; false if the shell didn't take it.
     fn tip(&mut self, tip: &str) -> bool;
+    /// Show the bubble, or dismiss it when it has no message.
+    fn balloon(&mut self, message: Option<&Balloon>) -> bool;
 }
 
 /// The thread that asks the shell; the window reads its last answer.
@@ -130,6 +139,8 @@ struct State {
     /// The tip the window wants, and its number (one more for each).
     tip: Option<String>,
     tip_number: u64,
+    balloon: Option<Balloon>,
+    balloon_number: u64,
     closed: bool,
 }
 
@@ -170,6 +181,7 @@ impl Watch {
                 let mut gone_since: Option<Instant> = None;
                 // The tip's number the shell has, if it has the current one.
                 let mut set: Option<u64> = None;
+                let mut balloon_set = 0;
                 loop {
                     if Instant::now() >= next {
                         // Dated from the question: an answer that took long is already old.
@@ -204,12 +216,17 @@ impl Watch {
                             wake();
                         }
                     }
-                    let (tip, number) = {
+                    let (tip, number, balloon, balloon_number) = {
                         let s = worker.lock();
                         if s.closed {
                             return;
                         }
-                        (s.tip.clone(), s.tip_number)
+                        (
+                            s.tip.clone(),
+                            s.tip_number,
+                            s.balloon.clone(),
+                            s.balloon_number,
+                        )
                     };
                     let held = matches!(last, Some(Shell::Answered { held: true, .. }));
                     if let Some(tip) = tip
@@ -219,10 +236,14 @@ impl Watch {
                     {
                         set = Some(number);
                     }
-                    // Until the next question, or a new tip (one the shell didn't take is tried
-                    // again with the next question).
+                    if held && balloon_set != balloon_number && port.balloon(balloon.as_ref()) {
+                        balloon_set = balloon_number;
+                    }
+                    // Until a new tip or balloon, or the next question. A failed attempt is
+                    // retried with the next question.
                     let mut s = worker.lock();
-                    while !s.closed && s.tip_number == number {
+                    while !s.closed && s.tip_number == number && s.balloon_number == balloon_number
+                    {
                         let left = next.saturating_duration_since(Instant::now());
                         if left.is_zero() {
                             break;
@@ -258,6 +279,18 @@ impl Watch {
         if s.tip.as_deref() != Some(tip) {
             s.tip = Some(tip.to_owned());
             s.tip_number += 1;
+            self.shared.told.notify_one();
+        }
+        true
+    }
+    /// Send a new balloon or withdraw it. An unchanged request stays quiet after a click.
+    pub fn balloon(&self, balloon: Option<Balloon>) -> bool {
+        let Some(mut state) = self.shared.try_lock() else {
+            return false;
+        };
+        if state.balloon != balloon {
+            state.balloon = balloon;
+            state.balloon_number += 1;
             self.shared.told.notify_one();
         }
         true
@@ -377,6 +410,7 @@ mod tests {
         answers: mpsc::Receiver<Shell>,
         asked: mpsc::Sender<()>,
         tips: mpsc::Sender<String>,
+        balloons: Option<mpsc::Sender<Option<u64>>>,
         take_tips: bool,
     }
 
@@ -389,6 +423,45 @@ mod tests {
             let _ = self.tips.send(tip.to_owned());
             self.take_tips
         }
+        fn balloon(&mut self, message: Option<&Balloon>) -> bool {
+            if let Some(tx) = &self.balloons {
+                let _ = tx.send(message.map(|m| m.id));
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn a_balloon_is_sent_once_and_withdrawn_on_completion() {
+        let (mut port, answers, asked, _) = fake(true);
+        let (tx, received) = mpsc::channel();
+        port.balloons = Some(tx);
+        let watcher = Watch::every(Duration::from_secs(30), port, || {});
+        asked.recv_timeout(Duration::from_secs(2)).unwrap();
+        answers.send(HELD).unwrap();
+
+        let message = Balloon {
+            id: 1,
+            title: "LAN cooperation".into(),
+            message: "Helping peer download a file.".into(),
+        };
+        let apply = |message: Option<Balloon>| {
+            while !watcher.balloon(message.clone()) {
+                std::thread::yield_now();
+            }
+        };
+        apply(Some(message.clone()));
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Some(1)
+        );
+        apply(Some(message));
+        assert!(matches!(
+            received.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        apply(None);
+        assert_eq!(received.recv_timeout(Duration::from_secs(2)).unwrap(), None);
     }
 
     /// Have the tip set, as the window does at each frame until the watch isn't busy.
@@ -417,6 +490,7 @@ mod tests {
                 answers,
                 asked,
                 tips,
+                balloons: None,
                 take_tips,
             },
             answer,

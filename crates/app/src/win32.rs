@@ -2884,6 +2884,43 @@ pub fn tray_icon_tip(hwnd: isize, id: u32, tip: &str) -> bool {
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) != 0 }
 }
 
+/// Set or dismiss the Windows balloon on MDM's existing tray icon. The shell handles
+/// clicking on the balloon. Like the tooltip operation, this runs on the watcher thread.
+pub fn tray_icon_balloon(hwnd: isize, id: u32, message: Option<(&str, &str)>) -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        NIF_INFO, NIF_REALTIME, NIIF_INFO, NIIF_NOSOUND, NIM_MODIFY, NOTIFYICONDATAW,
+        Shell_NotifyIconW,
+    };
+
+    fn wide<const N: usize>(text: &str) -> [u16; N] {
+        let mut buf = [0; N];
+        let mut used = 0;
+        for ch in text.chars() {
+            if ch == '\0' || used + ch.len_utf16() >= N {
+                break;
+            }
+            used += ch.encode_utf16(&mut buf[used..]).len();
+        }
+        buf
+    }
+
+    let (title, body) = message.unwrap_or_default();
+    let data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd as HWND,
+        uID: id,
+        // If Explorer cannot display a live notice immediately, have it discard the notice.
+        uFlags: NIF_INFO | if message.is_some() { NIF_REALTIME } else { 0 },
+        szInfoTitle: wide(title),
+        szInfo: wide(body),
+        dwInfoFlags: NIIF_INFO | NIIF_NOSOUND,
+        // SAFETY: a plain C struct; all zero is its empty value.
+        ..unsafe { zeroed() }
+    };
+    // SAFETY: data lives for the call; the shell only reads it.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
+}
+
 /// The size the notification area draws MDM's icon at, in px, and the taskbar it draws it in (its
 /// window, 0 if none): Windows' small icon size (`SM_CXSMICON`) at the taskbar's DPI (#1161). The
 /// taskbar window's own DPI, not the system's: the system DPI is the main display's scale as it

@@ -141,6 +141,8 @@ pub struct Tray {
     queue_running: std::cell::Cell<Option<bool>>,
     /// The downloads "Downloads in progress" was last given (rebuilt only when they change).
     shown_downloads: std::cell::RefCell<Vec<(u64, String)>>,
+    #[cfg(windows)]
+    last_assistance: std::cell::Cell<Option<u64>>,
 }
 
 /// The icon and its menu, as the system's tray library makes them.
@@ -198,6 +200,44 @@ impl Tray {
             tip: Default::default(),
             queue_running: std::cell::Cell::new(None),
             shown_downloads: Default::default(),
+            #[cfg(windows)]
+            last_assistance: Default::default(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn show_assistance(&self, ctx: &egui::Context, assisting: Option<mdm_lan::Assistance>) {
+        if let Some((id, wait)) = assisting
+            .as_ref()
+            .and_then(|a| a.hide_after.map(|wait| (a.id, wait)))
+            && self.last_assistance.get() == Some(id)
+        {
+            ctx.request_repaint_after_for(wait, egui::ViewportId::ROOT);
+            return;
+        }
+        let assisting = assisting.filter(|a| a.hide_after.is_none());
+        if let Some(assisting) = &assisting
+            && self.last_assistance.get() == Some(assisting.id)
+        {
+            return;
+        }
+        let message = assisting.as_ref().map(|a| watch::Balloon {
+            id: a.id,
+            title: crate::i18n::os_text(crate::i18n::t("LAN cooperation")),
+            message: crate::i18n::os_text(&crate::i18n::fmt(
+                crate::i18n::t("Helping {peer} download a file."),
+                &[("peer", &a.peer)],
+            )),
+        });
+        if self.native.watch.balloon(message) {
+            if let Some(assisting) = assisting {
+                self.last_assistance.set(Some(assisting.id));
+            }
+        } else {
+            ctx.request_repaint_after_for(
+                std::time::Duration::from_millis(25),
+                egui::ViewportId::ROOT,
+            );
         }
     }
 
@@ -785,6 +825,16 @@ impl watch::Port for WindowsShell {
     fn tip(&mut self, tip: &str) -> bool {
         self.id
             .is_some_and(|id| crate::win32::tray_icon_tip(self.hwnd, id, tip))
+    }
+
+    fn balloon(&mut self, message: Option<&watch::Balloon>) -> bool {
+        self.id.is_some_and(|id| {
+            crate::win32::tray_icon_balloon(
+                self.hwnd,
+                id,
+                message.map(|m| (m.title.as_str(), m.message.as_str())),
+            )
+        })
     }
 }
 

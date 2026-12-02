@@ -134,8 +134,8 @@ async fn two_helpers_fetch_disjoint_http_ranges_and_can_reverse_roles() {
         transfer(&sc, &c, &mut lc, &a, &right, b"efgh")
     );
     assert_eq!([one, two].concat(), b"abcdefgh");
-    assert!(sb.book.lock().unwrap().notice.is_some());
-    assert!(sc.book.lock().unwrap().notice.is_some());
+    assert!(sb.book.lock().unwrap().assistance.is_some());
+    assert!(sc.book.lock().unwrap().assistance.is_some());
     drop((lb, lc));
     let (_, mut reverse) = sb.reserve().unwrap();
     assert_eq!(
@@ -149,15 +149,11 @@ fn racing_coordinators_local_work_and_revocation() {
     let (a, b, c) = (identity(), identity(), identity());
     let helper = session(b, &[a.clone(), c.clone()]);
     let (a, c) = (fingerprint(&a.public), fingerprint(&c.public));
+    let origin: Url = "https://origin.example/file".parse().unwrap();
     let barrier = std::sync::Barrier::new(2);
     let compete = |id: &str| {
         barrier.wait();
-        let slot = helper.admit(
-            id,
-            Ipv4Addr::LOCALHOST,
-            Ipv4Addr::LOCALHOST,
-            "origin.example",
-        );
+        let slot = helper.admit(id, Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, &origin);
         barrier.wait();
         usize::from(slot.is_some())
     };
@@ -166,21 +162,11 @@ fn racing_coordinators_local_work_and_revocation() {
         assert_eq!(compete(&a) + second.join().unwrap(), 1);
     });
     let active = helper
-        .admit(
-            &a,
-            Ipv4Addr::LOCALHOST,
-            Ipv4Addr::LOCALHOST,
-            "origin.example",
-        )
+        .admit(&a, Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, &origin)
         .unwrap();
     assert!(
         helper
-            .admit(
-                &c,
-                Ipv4Addr::LOCALHOST,
-                Ipv4Addr::LOCALHOST,
-                "origin.example"
-            )
+            .admit(&c, Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, &origin,)
             .is_none()
     );
     helper.book.lock().unwrap().set_busy(true);
@@ -188,23 +174,13 @@ fn racing_coordinators_local_work_and_revocation() {
     drop(active);
     assert!(
         helper
-            .admit(
-                &c,
-                Ipv4Addr::LOCALHOST,
-                Ipv4Addr::LOCALHOST,
-                "origin.example"
-            )
+            .admit(&c, Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, &origin,)
             .is_none()
     );
     helper.book.lock().unwrap().set_busy(false);
     assert!(
         helper
-            .admit(
-                &c,
-                Ipv4Addr::LOCALHOST,
-                Ipv4Addr::LOCALHOST,
-                "origin.example"
-            )
+            .admit(&c, Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, &origin,)
             .is_some()
     );
     helper
@@ -218,12 +194,7 @@ fn racing_coordinators_local_work_and_revocation() {
         .enabled = false;
     assert!(
         helper
-            .admit(
-                &a,
-                Ipv4Addr::LOCALHOST,
-                Ipv4Addr::LOCALHOST,
-                "origin.example"
-            )
+            .admit(&a, Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, &origin,)
             .is_none()
     );
 }
@@ -295,7 +266,7 @@ async fn a_different_device_key_at_a_discovered_address_is_rejected() {
         async { fetch_peer(&a, &lease, &job(0, 4), |_| {}).await }
     );
     assert!(rejected.is_err() && reply.is_err());
-    assert!(helper.book.lock().unwrap().notice.is_none());
+    assert!(helper.book.lock().unwrap().assistance.is_none());
 }
 
 #[tokio::test]
@@ -477,7 +448,7 @@ async fn engine_assembles_a_file_from_two_helpers() {
     assert!(
         helpers
             .iter()
-            .all(|s| s.book.lock().unwrap().notice.is_some())
+            .all(|s| s.book.lock().unwrap().assistance.is_some())
     );
 }
 
@@ -641,4 +612,48 @@ async fn http_proxy_can_forward_when_connect_to_port_80_is_refused() {
     .await
     .unwrap();
     assert_eq!(bytes.unwrap(), b"abcd");
+}
+
+#[test]
+fn assistance_expires_after_a_lease_and_joins_contiguous_ranges() {
+    let (a, b) = (identity(), identity());
+    let helper = session(b, std::slice::from_ref(&a));
+    let peer = fingerprint(&a.public);
+    let url = &job(0, 4).url;
+    let admit = |url: &Url| {
+        helper
+            .admit(&peer, Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, url)
+            .unwrap()
+    };
+    let visible = |at| helper.book.lock().unwrap().assistance_at(at);
+
+    let first = admit(url);
+    let notice = visible(Instant::now()).unwrap();
+    assert!(notice.hide_after.is_none());
+    assert!(notice.peer.contains("files.example.org"));
+
+    drop(first);
+    let ended = helper
+        .book
+        .lock()
+        .unwrap()
+        .assistance
+        .as_ref()
+        .unwrap()
+        .finished
+        .unwrap();
+    assert!(visible(ended).unwrap().hide_after.is_some());
+    assert!(visible(ended + ASSISTANCE_LINGER).is_none());
+
+    // A subsequent piece arriving before the popup was withdrawn keeps the same ID.
+    let second = admit(url);
+    assert_eq!(visible(Instant::now()).unwrap().id, notice.id);
+    drop(second);
+
+    let next_url = Url::parse("http://files.example.org/different").unwrap();
+    let different = admit(&next_url);
+    assert_ne!(visible(Instant::now()).unwrap().id, notice.id);
+    helper.book.lock().unwrap().set_busy(true);
+    assert!(visible(Instant::now()).is_none());
+    drop(different);
 }

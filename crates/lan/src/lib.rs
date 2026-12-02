@@ -10,6 +10,7 @@ mod transport;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,8 @@ impl RangeSource for Lan {
 }
 const PORT: u16 = 48632;
 const FRESH: Duration = Duration::from_secs(13);
+/// Bridge the gap between back-to-back range requests for one download.
+const ASSISTANCE_LINGER: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -134,6 +137,21 @@ struct Peer {
     slot: Arc<Semaphore>,
 }
 
+/// The assistance shown for one peer and download. A short delay after the last
+/// range lets the next range arrive without closing the notification.
+pub struct Assistance {
+    pub id: u64,
+    pub peer: String,
+    pub hide_after: Option<Duration>,
+}
+
+struct AssistanceState {
+    id: u64,
+    key: (String, String),
+    message: String,
+    finished: Option<Instant>,
+}
+
 #[derive(Default)]
 struct Book {
     peers: BTreeMap<String, Peer>,
@@ -144,8 +162,7 @@ struct Book {
     error: String,
     local_busy: bool,
     incoming: Option<CancellationToken>,
-    notice: Option<String>,
-    last_notice: Option<(String, Instant)>,
+    assistance: Option<AssistanceState>,
 }
 
 struct Session {
@@ -283,12 +300,12 @@ impl Lan {
             helping: b
                 .incoming
                 .as_ref()
-                .and(b.last_notice.as_ref())
-                .map(|(name, _)| name.clone()),
+                .and(b.assistance.as_ref())
+                .map(|a| a.message.clone()),
         }
     }
 
-    pub fn take_notice(&self) -> Option<String> {
+    pub fn assistance(&self) -> Option<Assistance> {
         self.current
             .lock()
             .unwrap()
@@ -296,8 +313,7 @@ impl Lan {
             .book
             .lock()
             .unwrap()
-            .notice
-            .take()
+            .assistance_at(Instant::now())
     }
 
     async fn fetch(
@@ -349,6 +365,28 @@ impl Lan {
 }
 
 impl Book {
+    fn assistance_at(&self, now: Instant) -> Option<Assistance> {
+        if self.local_busy {
+            return None;
+        }
+        let state = self.assistance.as_ref()?;
+        let hide_after = match state.finished {
+            Some(at) => {
+                let remaining = ASSISTANCE_LINGER.saturating_sub(now.saturating_duration_since(at));
+                if remaining.is_zero() {
+                    return None;
+                }
+                Some(remaining)
+            }
+            None => None,
+        };
+        Some(Assistance {
+            id: state.id,
+            peer: state.message.clone(),
+            hide_after,
+        })
+    }
+
     fn retain_routes(&mut self, keep: impl Fn(&Endpoint) -> bool) {
         for p in self.peers.values_mut() {
             p.routes.retain(|r| {
@@ -425,7 +463,7 @@ impl Session {
         id: &str,
         local: Ipv4Addr,
         remote: Ipv4Addr,
-        host: &str,
+        url: &Url,
     ) -> Option<Incoming<'_>> {
         let mut b = self.book.lock().unwrap();
         if self.cancel.is_cancelled() || b.local_busy || b.incoming.is_some() {
@@ -434,14 +472,25 @@ impl Session {
         let peer = b.peers.get(id)?;
         let route = peer.routes.iter().find(|r| r.accepts(local, remote))?;
         let stop = route.cancel.child_token();
-        let message = format!("{} · {host}", peer.name);
+        let message = format!("{} · {}", peer.name, url.host_str().unwrap_or_default());
+        let key = (id.to_owned(), fingerprint(url.as_str().as_bytes()));
+        static NEXT_ASSISTANCE: AtomicU64 = AtomicU64::new(1);
+        let id = b
+            .assistance
+            .as_ref()
+            .filter(|a| {
+                a.key == key
+                    && a.finished
+                        .is_some_and(|at| at.elapsed() < ASSISTANCE_LINGER)
+            })
+            .map_or_else(|| NEXT_ASSISTANCE.fetch_add(1, Ordering::Relaxed), |a| a.id);
         b.incoming = Some(stop.clone());
-        if b.last_notice.as_ref().is_none_or(|(last, when)| {
-            *last != message || when.elapsed() >= Duration::from_secs(60)
-        }) {
-            b.notice = Some(message.clone());
-        }
-        b.last_notice = Some((message, Instant::now()));
+        b.assistance = Some(AssistanceState {
+            id,
+            key,
+            message,
+            finished: None,
+        });
         drop(b);
         (self.wake)();
         Some(Incoming {
@@ -458,7 +507,13 @@ struct Incoming<'a> {
 }
 impl Drop for Incoming<'_> {
     fn drop(&mut self) {
-        self.session.book.lock().unwrap().incoming = None;
+        let mut book = self.session.book.lock().unwrap();
+        book.incoming = None;
+        if let Some(state) = &mut book.assistance {
+            state.finished = Some(Instant::now());
+        }
+        drop(book);
+        (self.session.wake)();
     }
 }
 
@@ -526,7 +581,7 @@ async fn serve<F: Future<Output = Result<Vec<u8>>> + Send>(
         &fingerprint(channel.peer()),
         *local.ip(),
         *remote.ip(),
-        job.url.host_str().unwrap(),
+        &job.url,
     ) else {
         channel.send(&[0]).await?;
         return Ok(());

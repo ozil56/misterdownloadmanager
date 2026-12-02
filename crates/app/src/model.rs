@@ -495,6 +495,9 @@ pub struct Item {
     pub dest: PathBuf,
     pub size: Option<u64>,
     pub downloaded: u64,
+    /// Verified LAN bytes received across the runs of this task. Older rows did not record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_received: Option<u64>,
     pub status: Status,
     pub category: Category,
     pub description: String,
@@ -1097,6 +1100,8 @@ pub struct Live {
     pub speed: Speed,
     /// The engine's last event already copied into the item's log.
     seen: u64,
+    /// The current run's LAN bytes already copied into the persisted total.
+    lan_seen: u64,
     /// A video's first stream address of this run is in `Item::file_url` (#795).
     addressed: bool,
 }
@@ -1106,10 +1111,18 @@ impl Live {
         Live {
             dl,
             seen: 0,
+            lan_seen: 0,
             addressed: false,
             speed: Speed::new(Instant::now(), downloaded),
         }
     }
+}
+
+fn accumulate_lan_bytes(total: &mut Option<u64>, seen: &mut u64, received: u64) {
+    let added = received.saturating_sub(*seen);
+    let total = total.get_or_insert(0);
+    *total = total.saturating_add(added);
+    *seen = (*seen).max(received);
 }
 
 /// How long the speed shown takes to settle on a new pace (seconds): its average follows the
@@ -1424,6 +1437,7 @@ impl Item {
             dest,
             size: None,
             downloaded: 0,
+            lan_received: None,
             status: Status::Queued,
             category,
             description: String::new(),
@@ -1570,6 +1584,13 @@ impl Item {
         // show 0 for one look, unheld, and its file's size counted again by the download limit.
         let live_now = live.dl.live_state();
         let s = live.dl.snapshot();
+        if matches!(live.dl, Job::File(_)) && matches!(self.url.scheme(), "http" | "https") {
+            accumulate_lan_bytes(
+                &mut self.lan_received,
+                &mut live.lan_seen,
+                s.lan.as_ref().map_or(0, |lan| lan.returned),
+            );
+        }
         // The service's id for a torrent sent to it (#44), kept to continue after a restart.
         if let (Job::Remote(r), Some(spec)) = (&live.dl, self.remote.as_mut())
             && spec.transfer.is_none()
@@ -3570,6 +3591,44 @@ mod limit_tests {
         assert_eq!(
             limiter_hint(Some(10 * KB), Some(500 * KB)).as_deref(),
             Some("Speed Limiter: 10 KB/sec per download, 500 KB/sec for all")
+        );
+    }
+}
+
+#[cfg(test)]
+mod lan_transfer_tests {
+    use super::*;
+
+    #[test]
+    fn lan_bytes_survive_reload_and_accumulate_across_runs() {
+        let mut row = Item::new(
+            1,
+            "https://example.org/file.zip".parse().unwrap(),
+            "file.zip".into(),
+            Category::Compressed,
+        );
+        let old = serde_json::to_string(&row).unwrap();
+        assert!(
+            serde_json::from_str::<Item>(&old)
+                .unwrap()
+                .lan_received
+                .is_none()
+        );
+
+        let mut seen = 0;
+        for received in [0, 1024, 1024, 2048] {
+            accumulate_lan_bytes(&mut row.lan_received, &mut seen, received);
+        }
+        assert_eq!(row.lan_received, Some(2048));
+        let mut resumed: Item =
+            serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
+        accumulate_lan_bytes(&mut resumed.lan_received, &mut 0, 512);
+        resumed.status = Status::Complete;
+        assert_eq!(
+            serde_json::from_str::<Item>(&serde_json::to_string(&resumed).unwrap())
+                .unwrap()
+                .lan_received,
+            Some(2560)
         );
     }
 }

@@ -3128,6 +3128,7 @@ impl App {
                     }
                     item.dest = dest;
                     item.downloaded = 0;
+                    item.lan_received = None;
                     item.status = Status::Stopped;
                     // Download File Info's place, given without waiting for the disk (#743).
                     item.number_at_start = true;
@@ -5537,6 +5538,19 @@ impl App {
                     "{n} windows wait until you're back",
                 );
                 tip.push_str(&line);
+            }
+            #[cfg(windows)]
+            t.show_assistance(ctx, self.lan.as_ref().and_then(|lan| lan.assistance()));
+            #[cfg(all(not(windows), not(target_os = "android")))]
+            if let Some(assisting) = self.lan.as_ref().and_then(|lan| lan.assistance()) {
+                if let Some(wait) = assisting.hide_after {
+                    ctx.request_repaint_after_for(wait, egui::ViewportId::ROOT);
+                }
+                tip.push('\n');
+                tip.push_str(&crate::i18n::fmt(
+                    crate::i18n::t("Helping {peer} download a file."),
+                    &[("peer", &assisting.peer)],
+                ));
             }
             t.set_tooltip(&tip);
             // "Downloads in progress": each running download, to show its progress window (#63).
@@ -9696,7 +9710,11 @@ impl App {
         let mut any_live = false;
         for i in &mut self.items {
             let unnamed = i.number_at_start || i.name_from_url;
+            let lan_before = i.lan_received;
             let ended = i.poll();
+            if i.lan_received != lan_before {
+                self.dirty = true;
+            }
             // #1705: the name its run took is saved with the list at once, not at the next
             // half-minute's save: killed until then, the row would come back as never started.
             if unnamed && !(i.number_at_start || i.name_from_url) {
@@ -13395,6 +13413,7 @@ impl App {
         );
         item.state_here = Some((item.dest.clone(), false));
         item.downloaded = 0;
+        item.lan_received = None;
         item.status = Status::Stopped;
         item.error = None;
         // Its archive's test and what it found (#1661) are the old file's.
@@ -14987,20 +15006,6 @@ impl App {
         {
             lan.limit(self.lan_rate());
             lan.set_busy(self.lan_busy());
-            if self.notice.is_none()
-                && let Some(peer) = lan.take_notice()
-            {
-                self.notice = Some((
-                    crate::i18n::mark("LAN cooperation"),
-                    crate::i18n::fmt(
-                        crate::i18n::t("Helping {peer} download a file."),
-                        &[("peer", &peer)],
-                    ),
-                ));
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                    egui::UserAttentionType::Informational,
-                ));
-            }
         }
         crate::crash::step(crate::crash::Step::RemoteTorrents);
         self.poll_remote_torrents();

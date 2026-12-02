@@ -8,6 +8,28 @@ use egui::{Pos2, Ui, vec2};
 use crate::chrome::{IconKey, ShellIcons};
 use crate::dialogs::{Outcome, window};
 use crate::model::{Item, Status};
+
+const LAN_TRANSFER_ROW: f32 = 20.0;
+
+fn completed_lan_row(item: &Item) -> bool {
+    item.status == Status::Complete
+        && matches!(item.url.scheme(), "http" | "https")
+        && item.video.is_none()
+        && item.gallery.is_none()
+        && item.zip.is_none()
+        && item.torrent.is_none()
+        && item.remote.is_none()
+}
+
+fn full_size(bytes: u64) -> String {
+    crate::i18n::fmt(
+        crate::i18n::t("{size} ({bytes} Bytes)"),
+        &[
+            ("size", &crate::dialogs::dialog_size(bytes)),
+            ("bytes", &crate::i18n::integer(bytes)),
+        ],
+    )
+}
 use crate::winui::{self, ButtonKind, LIGHT_BG, LIGHT_TEXT, r, text};
 
 /// What OK changes.
@@ -118,7 +140,15 @@ impl Properties {
             ctx,
             &format!("properties-{}", self.id),
             "File Properties",
-            [477.0, 420.0],
+            [
+                477.0,
+                420.0
+                    + if completed_lan_row(item) {
+                        LAN_TRANSFER_ROW
+                    } else {
+                        0.0
+                    },
+            ],
             false,
             LIGHT_BG(),
             |ui, o| self.body(ui, o, icons, item),
@@ -219,22 +249,19 @@ impl Properties {
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         icons.paint(ui, IconKey::ExtLarge(ext.clone()), o + vec2(11.0, 11.0));
-        let fit = |ui: &mut Ui, x: f32, base: f32, s: &str| {
+        let fit = |ui: &mut Ui, o: Pos2, x: f32, base: f32, s: &str| {
             let (rect, cut) =
                 winui::text_fit(&p, o.x + x, o.y + base, s, LIGHT_TEXT(), o.x + 466.0);
             winui::copyable(ui, rect, ("props", base as i32), s, cut);
         };
-        fit(ui, 87.0, 31.0, &item.file_name);
+        fit(ui, o, 87.0, 31.0, &item.file_name);
         winui::etched_h(&p, o.x + 11.0, o.y + 50.0, 456.0);
-        let size = item.size.map_or_else(String::new, |s| {
-            crate::i18n::fmt(
-                crate::i18n::t("{size} ({bytes} Bytes)"),
-                &[
-                    ("size", &crate::dialogs::dialog_size(s)),
-                    ("bytes", &crate::i18n::integer(s)),
-                ],
-            )
+        let size = item.size.map_or_else(String::new, full_size);
+        let lan = completed_lan_row(item).then(|| {
+            item.lan_received
+                .map_or_else(|| crate::i18n::t("Not recorded").to_owned(), full_size)
         });
+        let lan_label = crate::i18n::mark("LAN assisted transfer:");
         // The values' column: IDM's 87, or after the widest label when a translation is longer
         // (the boxes keep their right edges).
         let col = [
@@ -248,6 +275,8 @@ impl Properties {
             "Server:",
         ]
         .iter()
+        .copied()
+        .chain(lan.as_ref().map(|_| lan_label))
         .map(|l| 11.0 + winui::text_width(&p, crate::i18n::t(l)).ceil() + 6.0)
         .fold(87.0_f32, f32::max);
         for (label, base, value) in [
@@ -268,7 +297,7 @@ impl Properties {
                 crate::i18n::t(label),
                 LIGHT_TEXT(),
             );
-            fit(ui, col, base, &value);
+            fit(ui, o, col, base, &value);
         }
         // Where its server was (#140): as the last run saw it, or the running one sees it.
         // i18n: label before where a download's server is (its country and round trip)
@@ -292,6 +321,7 @@ impl Properties {
             // i18n: Properties, where a download's server is: a torrent, a video or a gallery has no single server of MDM's own
             fit(
                 ui,
+                o,
                 col,
                 128.0,
                 crate::i18n::t("not one server (peers, or a helper's)"),
@@ -307,8 +337,21 @@ impl Properties {
             );
         } else {
             // i18n: Properties, where a download's server is: not seen yet (it hasn't run)
-            fit(ui, col, 128.0, crate::i18n::t("known once it has run"));
+            fit(ui, o, col, 128.0, crate::i18n::t("known once it has run"));
         }
+        let o = if let Some(lan) = lan {
+            text(
+                &p,
+                o.x + 11.0,
+                o.y + 148.0,
+                crate::i18n::t(lan_label),
+                LIGHT_TEXT(),
+            );
+            fit(ui, o, col, 148.0, &lan);
+            o + vec2(0.0, LAN_TRANSFER_ROW)
+        } else {
+            o
+        };
 
         text(
             &p,
@@ -403,7 +446,7 @@ impl Properties {
         // A video's page, a file's referer (#795).
         // i18n: the web page is not known
         let page = item.web_page().unwrap_or(crate::i18n::t("Unknown"));
-        fit(ui, 11.0, 272.0, page);
+        fit(ui, o, 11.0, 272.0, page);
         winui::etched_h(&p, o.x + 11.0, o.y + 282.0, 456.0);
         // i18n: HTTP term (sic): the page the download was started from
         text(
@@ -499,7 +542,7 @@ impl Properties {
                 crate::i18n::t("Last try  {last}"),
                 &[("last", &last)],
             );
-            fit(ui, 11.0, 396.0, &last_try);
+            fit(ui, o, 11.0, 396.0, &last_try);
         }
         // The dialog's own error (a bad address) takes the Result line's place while it lasts.
         if let Some(e) = &self.error {
@@ -646,6 +689,16 @@ mod tests {
 
     /// #904: a torrent's address is its magnet link (or .torrent), shown read only; OK closes
     /// the window instead of asking for an http(s) or ftp(s) address it can't be given.
+    #[test]
+    fn completed_http_properties_include_the_lan_transfer_row() {
+        let mut download = item("https://example.org/file.zip");
+        assert!(!completed_lan_row(&download));
+        download.status = Status::Complete;
+        assert!(completed_lan_row(&download));
+        download.url = "ftp://example.org/file.zip".parse().unwrap();
+        assert!(!completed_lan_row(&download));
+    }
+
     #[test]
     fn a_torrents_properties_close_with_ok() {
         let mut torrent = item("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567");
