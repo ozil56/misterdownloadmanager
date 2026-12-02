@@ -8,9 +8,10 @@
 //! reused between segments, TLS sessions resumed) with at most `connections()` requests at a
 //! time, since each worker has one request in flight.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -95,7 +96,58 @@ pub trait RangeSource: std::fmt::Debug + Send + Sync {
         end: u64,
         total: u64,
         etag: &'a str,
+        progress: &'a mut RangeProgress<'_>,
     ) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>>;
+}
+
+/// The device and address used for a range request.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LanPeer {
+    pub name: String,
+    pub address: Ipv4Addr,
+}
+
+/// In-flight requests and complete replies for this run of a single download.
+#[derive(Clone, Debug, Default)]
+pub struct LanProgress {
+    pub pending: BTreeMap<WorkerId, LanPeer>,
+    pub contributors: BTreeSet<LanPeer>,
+    pub returned: u64,
+}
+
+/// Reports the device handling a range. Dropping it clears the pending request.
+pub struct RangeProgress<'a> {
+    shared: &'a Shared,
+    worker: WorkerId,
+}
+
+impl RangeProgress<'_> {
+    pub fn requesting(&mut self, peer: Option<LanPeer>) {
+        let mut view = self.shared.view.lock().unwrap();
+        if let Some(lan) = &mut view.lan {
+            if let Some(peer) = peer {
+                lan.pending.insert(self.worker, peer);
+            } else {
+                lan.pending.remove(&self.worker);
+            }
+        }
+    }
+
+    fn complete(&mut self, bytes: u64) {
+        let mut view = self.shared.view.lock().unwrap();
+        if let Some(lan) = &mut view.lan
+            && let Some(peer) = lan.pending.remove(&self.worker)
+        {
+            lan.returned += bytes;
+            lan.contributors.insert(peer);
+        }
+    }
+}
+
+impl Drop for RangeProgress<'_> {
+    fn drop(&mut self) {
+        self.requesting(None);
+    }
 }
 
 /// Maximum bytes on loan to one helper in a single request.
@@ -928,6 +980,7 @@ pub struct Snapshot {
     pub resumable: Option<bool>,
     pub segments: Vec<SegmentView>,
     pub connections: Vec<ConnView>,
+    pub lan: Option<LanProgress>,
     /// Why the download failed (state `Failed`), in English (the command line, logs).
     pub error: Option<String>,
     /// The same failure as data, for an interface that words it in its own language.
@@ -1380,19 +1433,24 @@ impl Download {
     /// `start`, connection 1 reading `kept` (a look's open answer, `probe_kept`) instead of
     /// asking again, when it is the same address's and recent (`KEEP_ANSWER_FOR`).
     pub fn start_with(req: Request, opts: Options, kept: Option<KeptAnswer>) -> Download {
-        Download::spawn(req.url.clone(), move |shared, cancel| {
-            let sh = shared.clone();
-            let body = async move {
-                after_clearing(req.dest.folder(), &cancel).await?;
-                after_settling(&req.dest, &cancel).await?;
-                if crate::ftp::is_ftp(&req.url) {
-                    run_fresh_ftp(req, opts, sh, cancel).await
-                } else {
-                    run_fresh(req, opts, sh, cancel, kept).await
-                }
-            };
-            run(body, shared)
-        })
+        Download::spawn_showing(
+            req.url.clone(),
+            0,
+            opts.lan.is_some(),
+            move |shared, cancel| {
+                let sh = shared.clone();
+                let body = async move {
+                    after_clearing(req.dest.folder(), &cancel).await?;
+                    after_settling(&req.dest, &cancel).await?;
+                    if crate::ftp::is_ftp(&req.url) {
+                        run_fresh_ftp(req, opts, sh, cancel).await
+                    } else {
+                        run_fresh(req, opts, sh, cancel, kept).await
+                    }
+                };
+                run(body, shared)
+            },
+        )
     }
 
     /// Continue a paused, cancelled or crashed download from its state file
@@ -1416,6 +1474,7 @@ impl Download {
         Ok(Download::spawn_showing(
             saved.url.clone(),
             on_disk,
+            opts.lan.is_some(),
             move |shared, cancel| {
                 run(
                     run_resume(saved, state_file, headers, opts, shared.clone(), cancel),
@@ -1441,41 +1500,46 @@ impl Download {
         kept: Option<KeptAnswer>,
         shown: u64,
     ) -> Download {
-        Download::spawn_showing(req.url.clone(), shown, move |shared, cancel| {
-            let sh = shared.clone();
-            let body = async move {
-                after_clearing(req.dest.folder(), &cancel).await?;
-                after_settling(&req.dest, &cancel).await?;
-                let look = {
-                    let state_file = state_file.clone();
-                    tokio::task::spawn_blocking(move || Found::look(&state_file))
-                };
-                let found = tokio::select! {
-                    _ = cancel.cancelled() => return Err(Error::Cancelled),
-                    found = look => found.unwrap_or_else(|e| {
-                        Found::State(Err(format!("{}: {e}", state_file.display())))
-                    }),
-                };
-                match found {
-                    Found::State(Ok(saved)) => {
-                        run_resume(*saved, state_file, req.headers, opts, sh, cancel).await
-                    }
-                    Found::State(Err(e)) => Err(Error::BadState(e)),
-                    Found::Unavailable(dir) => Err(Error::DestinationUnavailable(dir)),
-                    Found::Nothing { folder } => {
-                        if folder {
-                            sh.view.lock().unwrap().downloaded = 0;
+        Download::spawn_showing(
+            req.url.clone(),
+            shown,
+            opts.lan.is_some(),
+            move |shared, cancel| {
+                let sh = shared.clone();
+                let body = async move {
+                    after_clearing(req.dest.folder(), &cancel).await?;
+                    after_settling(&req.dest, &cancel).await?;
+                    let look = {
+                        let state_file = state_file.clone();
+                        tokio::task::spawn_blocking(move || Found::look(&state_file))
+                    };
+                    let found = tokio::select! {
+                        _ = cancel.cancelled() => return Err(Error::Cancelled),
+                        found = look => found.unwrap_or_else(|e| {
+                            Found::State(Err(format!("{}: {e}", state_file.display())))
+                        }),
+                    };
+                    match found {
+                        Found::State(Ok(saved)) => {
+                            run_resume(*saved, state_file, req.headers, opts, sh, cancel).await
                         }
-                        if crate::ftp::is_ftp(&req.url) {
-                            run_fresh_ftp(req, opts, sh, cancel).await
-                        } else {
-                            run_fresh(req, opts, sh, cancel, kept).await
+                        Found::State(Err(e)) => Err(Error::BadState(e)),
+                        Found::Unavailable(dir) => Err(Error::DestinationUnavailable(dir)),
+                        Found::Nothing { folder } => {
+                            if folder {
+                                sh.view.lock().unwrap().downloaded = 0;
+                            }
+                            if crate::ftp::is_ftp(&req.url) {
+                                run_fresh_ftp(req, opts, sh, cancel).await
+                            } else {
+                                run_fresh(req, opts, sh, cancel, kept).await
+                            }
                         }
                     }
-                }
-            };
-            run(body, shared)
-        })
+                };
+                run(body, shared)
+            },
+        )
     }
 
     /// [`Download::start_with`] under a name still to be numbered (`req.dest`, a
@@ -1526,11 +1590,11 @@ impl Download {
         F: FnOnce(Arc<Shared>, CancellationToken) -> Fut,
         Fut: Future<Output = Result<Outcome, Error>> + Send + 'static,
     {
-        Download::spawn_showing(url, 0, f)
+        Download::spawn_showing(url, 0, false, f)
     }
 
     /// [`Download::spawn`], its snapshot showing `downloaded` bytes until the run says.
-    fn spawn_showing<F, Fut>(url: Url, downloaded: u64, f: F) -> Download
+    fn spawn_showing<F, Fut>(url: Url, downloaded: u64, lan: bool, f: F) -> Download
     where
         F: FnOnce(Arc<Shared>, CancellationToken) -> Fut,
         Fut: Future<Output = Result<Outcome, Error>> + Send + 'static,
@@ -1546,6 +1610,7 @@ impl Download {
                 resumable: None,
                 segments: Vec::new(),
                 connections: Vec::new(),
+                lan: lan.then(LanProgress::default),
                 error: None,
                 failure: None,
                 events: Vec::new(),
@@ -1884,7 +1949,7 @@ struct Ctx {
 
 /// An answer's body coming in: an HTTP response, or an FTP transfer.
 pub(crate) enum Body {
-    /// A bounded range already validated and received over the helper's TLS connection.
+    /// A bounded range already validated and received over the helper's encrypted connection.
     Lan(Option<Bytes>),
     Http(Response),
     Ftp(crate::ftp::Transfer),
@@ -5120,12 +5185,17 @@ async fn helper_range(
     };
     let Some(etag) = etag else { return Ok(None) };
     let end = end.min(start.saturating_add(HELPER_PIECE));
+    let mut progress = RangeProgress {
+        shared: &ctx.shared,
+        worker: id,
+    };
     let data = tokio::select! {
         _ = ctx.cancel.cancelled() => return Err(Error::Cancelled),
-        data = lan.range(&target.url,start,end,ctx.size,&etag) => data,
+        data = lan.range(&target.url,start,end,ctx.size,&etag,&mut progress) => data,
     };
     let data = data.filter(|d| d.len() as u64 == end - start);
     if data.is_some() {
+        progress.complete(end - start);
         ctx.shared.first_helper.call_once(|| {
             ctx.shared.event(format!(
                 "LAN helper returned bytes {start}-{} of {}",

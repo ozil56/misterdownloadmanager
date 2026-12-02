@@ -22,7 +22,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use mdm_engine::download::RangeSource;
+use mdm_engine::download::{LanPeer, RangeProgress, RangeSource};
 pub use protocol::{PIECE, shareable};
 
 impl RangeSource for Lan {
@@ -33,8 +33,11 @@ impl RangeSource for Lan {
         end: u64,
         total: u64,
         etag: &'a str,
+        progress: &'a mut RangeProgress<'_>,
     ) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>> {
-        Box::pin(self.fetch(url, start, end, total, etag))
+        Box::pin(self.fetch(url, start, end, total, etag, |peer| {
+            progress.requesting(peer)
+        }))
     }
 }
 const PORT: u16 = 48632;
@@ -303,6 +306,7 @@ impl Lan {
         end: u64,
         total: u64,
         etag: &str,
+        mut report: impl FnMut(Option<LanPeer>) + Send,
     ) -> Option<Vec<u8>> {
         let job = Job {
             url: url.clone(),
@@ -316,10 +320,11 @@ impl Lan {
         // Try an alternative route once before the engine takes the piece locally.
         let deadline = tokio::time::Instant::now() + protocol::DEADLINE;
         for _ in 0..2 {
+            report(None);
             let (identity, lease) = s.reserve()?;
             let result = tokio::select! {
                 _ = lease.cancel.cancelled() => continue,
-                result = tokio::time::timeout_at(deadline, fetch_peer(&identity, &lease, &job)) => result,
+                result = tokio::time::timeout_at(deadline, fetch_peer(&identity, &lease, &job, |peer| report(Some(peer)))) => result,
             };
             if let Ok(Ok(bytes)) = result {
                 if let Some(p) = s.book.lock().unwrap().peers.get_mut(&lease.id) {
@@ -366,6 +371,7 @@ impl Book {
 
 struct Lease {
     id: String,
+    name: String,
     public: [u8; 32],
     route: Endpoint,
     cancel: CancellationToken,
@@ -390,6 +396,7 @@ impl Session {
                     identity,
                     Lease {
                         id: id.clone(),
+                        name: p.name.clone(),
                         public: p.public,
                         route: route.clone(),
                         cancel: route.cancel.clone(),
@@ -454,7 +461,12 @@ impl Drop for Incoming<'_> {
     }
 }
 
-async fn fetch_peer(identity: &Identity, peer: &Lease, job: &Job) -> Result<Vec<u8>> {
+async fn fetch_peer(
+    identity: &Identity,
+    peer: &Lease,
+    job: &Job,
+    sent: impl FnOnce(LanPeer),
+) -> Result<Vec<u8>> {
     let addr = peer.route.socket.into();
     let sock = TcpSocket::new_v4()?;
     sock.bind((peer.route.local, 0).into())?;
@@ -470,6 +482,10 @@ async fn fetch_peer(identity: &Identity, peer: &Lease, job: &Job) -> Result<Vec<
     let json = serde_json::to_vec(job)?;
     ensure!(json.len() <= 8192);
     channel.send(&json).await?;
+    sent(LanPeer {
+        name: peer.name.clone(),
+        address: *peer.route.socket.ip(),
+    });
     ensure!(channel.receive(1).await? == [1]);
     let n = job.len()?;
     let mut data = Vec::with_capacity(n);

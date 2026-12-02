@@ -671,6 +671,7 @@ impl RemoteTorrent {
                 })
                 .unwrap_or_default(),
             connections,
+            lan: None,
             error: sh.error.clone(),
             // Said in the interface language by the app, as a link's refusal is.
             failure: sh.failure.clone().map(|fault| {

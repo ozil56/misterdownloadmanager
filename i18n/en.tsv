@@ -2185,8 +2185,10 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Kyrgyzstan	Kyrgyzstan
-#. message or event log entry in the main window; text in the Options window
+#. message or event log entry in the main window; text in the Options window; text in a download's progress window
 	LAN cooperation	LAN cooperation
+#. text in a download's progress window
+	LAN cooperation is unavailable for this download	LAN cooperation is unavailable for this download
 #. text in langpick.rs; text in setup.rs
 #. window title (the interface language)
 	Language	Language
@@ -2777,6 +2779,8 @@
 	No folders yet	No folders yet
 #. text in a dialog box
 	No goes back, to choose another folder.	No goes back, to choose another folder.
+#. text in a download's progress window
+	No LAN device has joined this download	No LAN device has joined this download
 #. tooltip (why a control is greyed) in langpick.rs
 #. tooltip of the greyed OK button in the language picker
 	No language matches the search	No language matches the search
@@ -3258,6 +3262,12 @@
 #. text in a download's progress window
 #. column title: how much came from the peer
 	Received	Received
+#. text in a download's progress window
+#. {size} = a file size such as "4.2 MB" (keep the braces as they are)
+	Received {size} from {devices}	Received {size} from {devices}
+#. text in a download's progress window
+#. {size} = a file size such as "4.2 MB" (keep the braces as they are)
+	Received {size} · Waiting for pieces from {devices}	Received {size} · Waiting for pieces from {devices}
 #. text in a download's progress window
 #. the trailing ... means it is still going on: keep it
 	Receiving data...	Receiving data...

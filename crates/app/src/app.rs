@@ -14651,7 +14651,10 @@ impl App {
                         p.rename_guard = None;
                     }
                 }
-                actions.push((p.id, p.show(ctx, item, item.snap.as_ref())));
+                actions.push((
+                    p.id,
+                    p.show(ctx, item, item.snap.as_ref(), self.settings.lan.enabled),
+                ));
             }
         }
         for (id, a) in actions {

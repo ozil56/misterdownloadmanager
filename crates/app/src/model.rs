@@ -914,6 +914,7 @@ fn tool_snapshot(p: mdm_tools::video::Progress, url: &Url) -> mdm_engine::Snapsh
         resumable: Some(true),
         segments,
         connections: own.into_iter().chain(engine.connections).collect(),
+        lan: None,
         error,
         failure: None,
         events: p

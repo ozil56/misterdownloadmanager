@@ -1877,6 +1877,7 @@ impl Run {
             resumable: Some(true),
             segments: Vec::new(),
             connections: Vec::new(),
+            lan: None,
             error: None,
             failure: None,
             events: Vec::new(),

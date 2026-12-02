@@ -3,7 +3,7 @@
 
 use egui::{Color32, Pos2, Ui, ViewportId, vec2};
 use mdm_engine::Snapshot;
-use mdm_engine::download::ConnStatus;
+use mdm_engine::download::{ConnStatus, LanPeer, LanProgress};
 
 use crate::dialogs::display_path;
 use crate::model::{self, Item, Status, size3};
@@ -24,6 +24,7 @@ const TITLE_H: f32 = if cfg!(windows) {
 
 /// Extra height added to the top tab pane for the deferred Rename row on Download status.
 const RENAME_DROP: f32 = 28.0;
+const LAN_ROW_H: f32 = 22.0;
 
 /// The frame applied to a progress window (Windows): its client size, pixels per point × 1000
 /// and its system menu's "Hide to the notification area" (translated, when there is one).
@@ -525,7 +526,13 @@ impl Progress {
         self.pending_rename.take()
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, item: &Item, snap: Option<&Snapshot>) -> Action {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        item: &Item,
+        snap: Option<&Snapshot>,
+        lan_enabled: bool,
+    ) -> Action {
         crate::crash::window("progress");
         let frac = item.fraction();
         let title = window_title(frac, &item.file_name);
@@ -551,7 +558,21 @@ impl Progress {
             (Some(f), Some(t)) => (drawn.done / t as f64).clamp(0.0, 1.0).min(f),
             _ => 0.0,
         };
-        let drop = self.status_drop();
+        let lan = snap.and_then(|s| s.lan.as_ref());
+        let lan_status = if let Some(lan) = lan {
+            Some(lan_status(lan))
+        } else if lan_enabled
+            && snap.is_some()
+            && item.torrent.is_none()
+            && item.video.is_none()
+            && item.gallery.is_none()
+            && matches!(item.url.scheme(), "http" | "https")
+        {
+            Some(crate::i18n::t("LAN cooperation is unavailable for this download").to_owned())
+        } else {
+            None
+        };
+        let drop = self.status_drop() + if lan_status.is_some() { LAN_ROW_H } else { 0.0 };
         let body = if self.details {
             [548.0, 412.0 + drop + torrent_drop(item)]
         } else {
@@ -626,7 +647,15 @@ impl Progress {
                     let mut rest = ui.new_child(egui::UiBuilder::new().max_rect(below));
                     let action = crate::dialogs::scroll(&mut rest, key, body, |ui, o| {
                         let _surface = winui::Surface::enter(o.x, o.x + body[0]);
-                        self.body(ui, o, item, snap, frac, (bar, &drawn.segments))
+                        self.body(
+                            ui,
+                            o,
+                            item,
+                            snap,
+                            frac,
+                            (bar, &drawn.segments),
+                            lan_status.as_deref(),
+                        )
                     });
                     // The system menu's "Hide to the notification area" (Alt+Space).
                     #[cfg(windows)]
@@ -754,6 +783,7 @@ impl Progress {
 
     /// `frac`: the download's fraction as it is (the text); `drawn`: the bar's fill and the
     /// segments as they glide ([`Glide`]).
+    #[allow(clippy::too_many_arguments)]
     fn body(
         &mut self,
         ui: &mut Ui,
@@ -762,6 +792,7 @@ impl Progress {
         snap: Option<&Snapshot>,
         frac: Option<f64>,
         drawn: (f64, &[(u64, f64)]),
+        lan_status: Option<&str>,
     ) -> Action {
         let p = ui.painter().clone();
         self.sync_rename_from_item(item);
@@ -787,7 +818,11 @@ impl Progress {
             ui.ctx().request_repaint();
         }
 
-        let lower = o + vec2(0.0, self.status_drop());
+        let mut lower = o + vec2(0.0, self.status_drop());
+        if let Some(status) = lan_status {
+            lan_row(ui, &p, lower, status);
+            lower.y += LAN_ROW_H;
+        }
 
         // The progress bar: IDM's green on the shared, themed track. After the last byte, while
         // the file is checked or a video joined (#736), it starts again in the accent colour and
@@ -2502,6 +2537,74 @@ fn helper_line(why: &mdm_tools::streams::Helper) -> String {
     }
 }
 
+fn lan_devices<'a>(peers: impl IntoIterator<Item = &'a LanPeer>) -> String {
+    peers
+        .into_iter()
+        .map(|peer| {
+            let address = peer.address.to_string();
+            if peer.name.is_empty() {
+                address
+            } else {
+                format!("{} ({address})", peer.name)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn lan_status(lan: &LanProgress) -> String {
+    let returned = size3(lan.returned);
+    if !lan.pending.is_empty() {
+        crate::i18n::fmt(
+            crate::i18n::t("Received {size} · Waiting for pieces from {devices}"),
+            &[
+                ("size", &returned),
+                ("devices", &lan_devices(lan.pending.values())),
+            ],
+        )
+    } else if lan.returned > 0 {
+        crate::i18n::fmt(
+            crate::i18n::t("Received {size} from {devices}"),
+            &[
+                ("size", &returned),
+                ("devices", &lan_devices(&lan.contributors)),
+            ],
+        )
+    } else {
+        crate::i18n::t("No LAN device has joined this download").to_owned()
+    }
+}
+
+fn lan_row(ui: &Ui, p: &egui::Painter, o: Pos2, status: &str) {
+    let label = crate::i18n::t("LAN cooperation");
+    let x = o.x + 19.0;
+    let baseline = o.y + 186.0;
+    text(p, x, baseline, label, winui::TEXT());
+    let (rc, cut) = winui::text_fit(
+        p,
+        x + winui::text_width(p, label) + 10.0,
+        baseline,
+        status,
+        winui::TEXT(),
+        o.x + 529.0,
+    );
+    if cut {
+        winui::full_on_hover(ui, rc, "progress-lan-status", status);
+    }
+    let response = ui.interact(
+        r(o, 19.0, 174.0, 510.0, 16.0),
+        ui.scope_id().with("lan-status"),
+        egui::Sense::focusable_noninteractive(),
+    );
+    winui::expose(
+        &response,
+        egui::Role::Label,
+        &spoken_name(label, status),
+        true,
+        None,
+    );
+}
+
 /// The connections table's background: the theme's `progress.connections`, or a list's.
 fn connections_bg() -> Color32 {
     let own = crate::theme::colors().connections;
@@ -2658,6 +2761,29 @@ fn spoken_name(caption: &str, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_status_keeps_returned_bytes_visible_after_the_last_reply() {
+        let mut lan = LanProgress::default();
+        assert_eq!(
+            lan_status(&lan),
+            crate::i18n::t("No LAN device has joined this download")
+        );
+
+        let peer = LanPeer {
+            name: "MDM-B".into(),
+            address: "10.22.0.2".parse().unwrap(),
+        };
+        lan.pending.insert(1, peer.clone());
+        assert!(lan_status(&lan).contains("MDM-B (10.22.0.2)"));
+
+        lan.pending.clear();
+        lan.contributors.insert(peer);
+        lan.returned = 2 << 20;
+        let summary = lan_status(&lan);
+        assert!(summary.contains("MDM-B (10.22.0.2)"));
+        assert!(summary.contains(&size3(lan.returned)));
+    }
 
     /// The name a row is said with: caption, then value, and the value's own `&` doubled so that
     /// `winui::expose` (which reads `&&` as one `&`) says the address whole.

@@ -2932,6 +2932,8 @@
 	Kyrgyzstan	吉爾吉斯斯坦
 #. LAN cooperation
 	LAN cooperation	區域網路協同下載
+#. LAN cooperation in the download progress window
+	LAN cooperation is unavailable for this download	此工作無法使用區域網路協同下載
 #. text in langpick.rs; text in setup.rs
 #. window title (the interface language)
 #, machine
@@ -3743,6 +3745,8 @@
 #. text in a dialog box
 #, machine
 	No goes back, to choose another folder.	選擇「否」會返回以選擇另一個資料夾。
+#. LAN cooperation in the download progress window
+	No LAN device has joined this download	目前沒有區域網路裝置參與此下載
 #. tooltip (why a control is greyed) in langpick.rs
 #. tooltip of the greyed OK button in the language picker
 #, machine
@@ -4435,6 +4439,10 @@
 #. column title: how much came from the peer
 #, machine
 	Received	已接收
+#. LAN cooperation in the download progress window
+	Received {size} from {devices}	已從 {devices} 收到 {size}
+#. LAN cooperation in the download progress window
+	Received {size} · Waiting for pieces from {devices}	已回傳 {size} · 正在等候 {devices} 回傳分段
 #. text in a download's progress window
 #. the trailing ... means it is still going on: keep it
 #, machine

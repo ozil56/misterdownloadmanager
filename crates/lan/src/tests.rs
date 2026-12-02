@@ -109,7 +109,7 @@ async fn transfer(
         )
         .await
     };
-    let (result, data) = tokio::join!(server, fetch_peer(coordinator, lease, job));
+    let (result, data) = tokio::join!(server, fetch_peer(coordinator, lease, job, |_| {}));
     result.unwrap();
     data.unwrap()
 }
@@ -241,7 +241,7 @@ async fn aborting_a_live_request_releases_the_helper() {
         .set_port(listener.local_addr().unwrap().port());
     let (admitted, ready) = tokio::sync::oneshot::channel();
     let notified = Mutex::new(Some(admitted));
-    let client = tokio::spawn(async move { fetch_peer(&a, &lease, &job(0, 4)).await });
+    let client = tokio::spawn(async move { fetch_peer(&a, &lease, &job(0, 4), |_| {}).await });
     let server = async {
         let (stream, _) = listener.accept().await.unwrap();
         serve(
@@ -292,7 +292,7 @@ async fn a_different_device_key_at_a_discovered_address_is_rejected() {
             )
             .await
         },
-        async { fetch_peer(&a, &lease, &job(0, 4)).await }
+        async { fetch_peer(&a, &lease, &job(0, 4), |_| {}).await }
     );
     assert!(rejected.is_err() && reply.is_err());
     assert!(helper.book.lock().unwrap().notice.is_none());
@@ -364,11 +364,17 @@ async fn engine_assembles_a_file_from_two_helpers() {
             end: u64,
             total: u64,
             etag: &'a str,
+            progress: &'a mut RangeProgress<'_>,
         ) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>> {
             Box::pin(async move {
                 let mut public = Url::parse("http://files.example.org/").unwrap();
                 public.set_path(url.path());
-                let data = self.0.fetch(&public, start, end, total, etag).await?;
+                let data = self
+                    .0
+                    .fetch(&public, start, end, total, etag, |peer| {
+                        progress.requesting(peer)
+                    })
+                    .await?;
                 self.1
                     .fetch_add(data.len(), std::sync::atomic::Ordering::Relaxed);
                 Some(data)
@@ -394,20 +400,18 @@ async fn engine_assembles_a_file_from_two_helpers() {
     *lan.current.lock().unwrap() = Some(coordinator.clone());
     let mut helpers = Vec::new();
     let mut listeners = tokio::task::JoinSet::new();
-    for identity in [b, c] {
+    for (identity, name) in [(b, "MDM-B"), (c, "MDM-C")] {
         let helper = Arc::new(session(identity.clone(), std::slice::from_ref(&a)));
         helpers.push(helper.clone());
         let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        coordinator
-            .book
-            .lock()
-            .unwrap()
-            .peers
-            .get_mut(&fingerprint(&identity.public))
-            .unwrap()
-            .routes[0]
-            .socket
-            .set_port(tcp.local_addr().unwrap().port());
+        {
+            let mut book = coordinator.book.lock().unwrap();
+            let peer = book.peers.get_mut(&fingerprint(&identity.public)).unwrap();
+            peer.name = name.into();
+            peer.routes[0]
+                .socket
+                .set_port(tcp.local_addr().unwrap().port());
+        }
         let source = origin.addr();
         listeners.spawn(async move {
             loop {
@@ -427,13 +431,41 @@ async fn engine_assembles_a_file_from_two_helpers() {
         lan: Some(source.clone()),
         ..Options::default()
     };
-    let outcome = tokio::time::timeout(
-        Duration::from_secs(30),
-        Download::start(request, opts).wait(),
-    )
+    let download = Download::start(request, opts);
+    let mut requested = std::collections::BTreeSet::new();
+    let stats = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let snap = download.snapshot();
+            let lan = snap.lan.unwrap();
+            requested.extend(lan.pending.values().map(|peer| peer.name.clone()));
+            match snap.state {
+                mdm_engine::download::State::Done => break lan,
+                mdm_engine::download::State::Failed | mdm_engine::download::State::Cancelled => {
+                    panic!("download failed: {:?}", snap.error);
+                }
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
     .await
-    .unwrap()
     .unwrap();
+    let expected_helpers =
+        std::collections::BTreeSet::from(["MDM-B".to_owned(), "MDM-C".to_owned()]);
+    assert_eq!(requested, expected_helpers);
+    assert!(stats.pending.is_empty());
+    assert_eq!(
+        stats
+            .contributors
+            .into_iter()
+            .map(|p| p.name)
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected_helpers
+    );
+    assert_eq!(
+        stats.returned,
+        source.1.load(std::sync::atomic::Ordering::Relaxed) as u64
+    );
+    let outcome = download.wait().await.unwrap();
     let mut expected = vec![0; 16 << 20];
     content::fill(0, 0, &mut expected);
     assert!(std::fs::read(outcome.path).unwrap() == expected);
@@ -490,7 +522,7 @@ async fn retries_the_same_piece_on_another_connection_to_the_same_device() {
         tokio::join!(
             reject,
             serve_second,
-            lan.fetch(&j.url, j.start, j.end, j.total, &j.etag)
+            lan.fetch(&j.url, j.start, j.end, j.total, &j.etag, |_| {})
         )
     })
     .await

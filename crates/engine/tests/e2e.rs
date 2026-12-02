@@ -120,6 +120,7 @@ async fn lan_pieces_and_local_retry_produce_the_same_file() {
             end: u64,
             total: u64,
             etag: &'a str,
+            _: &'a mut mdm_engine::download::RangeProgress<'_>,
         ) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send + 'a>> {
             Box::pin(async move {
                 assert_eq!(total, 32 << 20);

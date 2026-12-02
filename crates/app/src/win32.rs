@@ -5580,7 +5580,10 @@ mod taskbar_tests {
                 let mut out = super::TASKBAR.with_borrow_mut(|_| {
                     ctx.run_ui(egui::RawInput::default(), |ui| {
                         for (window, item) in &mut progress {
-                            assert!(matches!(window.show(ui.ctx(), item, None), Action::None));
+                            assert!(matches!(
+                                window.show(ui.ctx(), item, None, false),
+                                Action::None
+                            ));
                         }
                     })
                 });
