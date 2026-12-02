@@ -89,6 +89,8 @@ enum Sub {
     Passwords(String),
     /// Connection → Site rules... (#1778): the rules, and the one being edited.
     Rules(Box<RulesEdit>),
+    /// The user tried to confirm LAN cooperation without choosing an available subnet.
+    LanSubnetRequired,
 }
 
 /// One row of Site rules: a rule and its number of connections (the exception under its
@@ -352,6 +354,8 @@ pub struct OptionsDialog {
     /// Proxy / Socks → Test (#1558): the answer, shared with its thread (None while it runs).
     proxy_test: Option<TestSlot>,
     lan: Option<mdm_lan::Lan>,
+    /// Consider the default once after enabling, or when opening an older empty setup.
+    lan_default_pending: bool,
     selected_route: Option<String>,
     /// Archives → Test archives ... up to {gb} GB (#1661): the number as typed.
     test_gb: String,
@@ -505,6 +509,7 @@ impl OptionsDialog {
             adapters: None,
             proxy_test: None,
             lan: None,
+            lan_default_pending: settings.lan.networks.is_empty(),
             selected_route: None,
             test_gb: settings.test_archives_gb.to_string(),
             folder_depth: settings.grabber_depth.to_string(),
@@ -579,7 +584,16 @@ impl OptionsDialog {
                 } else if winui::escape_pressed(ui) {
                     Outcome::Closed
                 } else if ok || winui::enter_pressed(ui) {
-                    Outcome::Done(())
+                    let result = if self.s.lan.enabled && self.lan.is_some() {
+                        self.confirm_lan(&mdm_lan::local_networks())
+                    } else {
+                        Outcome::Done(())
+                    };
+                    if matches!(result, Outcome::Open) {
+                        winui::take_key(ui, egui::Key::Enter);
+                        ui.ctx().request_repaint();
+                    }
+                    result
                 } else {
                     Outcome::Open
                 }
@@ -3530,11 +3544,37 @@ impl OptionsDialog {
 
     // ---- entry dialogs --------------------------------------------------------------------
 
+    fn pick_default_lan_subnet(&mut self, local: &mdm_lan::LocalNetworks) -> bool {
+        if self.s.lan.enabled && self.lan_default_pending && !local.is_empty() {
+            self.lan_default_pending = false;
+            if local.len() == 1
+                && let Some(&subnet) = local.keys().next()
+            {
+                return self.s.lan.networks.insert(subnet);
+            }
+        }
+        false
+    }
+
+    fn confirm_lan(&mut self, local: &mdm_lan::LocalNetworks) -> Outcome<()> {
+        self.pick_default_lan_subnet(local);
+        if self.s.lan.enabled
+            && local.len() > 1
+            && !local.keys().any(|n| self.s.lan.networks.contains(n))
+        {
+            self.page = REMOTE_PAGE;
+            self.sub = Some(Sub::LanSubnetRequired);
+            return Outcome::Open;
+        }
+        Outcome::Done(())
+    }
+
     fn remote_page(&mut self, ui: &mut Ui, o: Pos2) {
         let p = ui.painter().clone();
         let title = crate::i18n::mark("LAN cooperation");
         let w = winui::text_width_font(&p, winui::tahoma_bold(), title);
         header(ui, o, Icon::PageRemote, title, true, 406.0 - w, 61.0, 406.0);
+        let was_enabled = self.s.lan.enabled;
         winui::checkbox_light(
             ui,
             o + vec2(21.0, 92.0),
@@ -3542,7 +3582,7 @@ impl OptionsDialog {
             "Discover and help other MDM computers",
             self.lan.is_some(),
         );
-        let status = if self.s.lan.enabled {
+        let mut status = if self.s.lan.enabled {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs(1));
             self.lan
@@ -3552,16 +3592,29 @@ impl OptionsDialog {
         } else {
             Default::default()
         };
+        if self.s.lan.enabled && !was_enabled {
+            self.lan_default_pending = true;
+            // The discovery service applies the new settings after this UI frame.
+            status.local_networks = mdm_lan::local_networks();
+            status.scanning.extend(
+                status
+                    .local_networks
+                    .keys()
+                    .filter(|n| self.s.lan.networks.contains(n))
+                    .copied(),
+            );
+        }
         self.lan_lists(ui, o, status);
     }
 
     fn lan_lists(&mut self, ui: &mut Ui, o: Pos2, status: mdm_lan::Snapshot) {
+        let mut started_scanning = self.pick_default_lan_subnet(&status.local_networks);
         let p = ui.painter().clone();
         text(
             &p,
             o.x + 21.0,
             o.y + 124.0,
-            crate::i18n::t("Local subnets to share"),
+            crate::i18n::t("Choose a collaboration subnet, usually the fastest local network"),
             LIGHT_TEXT(),
         );
         let area = r(o, 16.0, 133.0, 392.0, 82.0);
@@ -3604,6 +3657,7 @@ impl OptionsDialog {
                         {
                             if open {
                                 self.s.lan.networks.insert(subnet);
+                                started_scanning |= status.local_networks.contains_key(&subnet);
                             } else {
                                 self.s.lan.networks.remove(&subnet);
                             }
@@ -3630,7 +3684,16 @@ impl OptionsDialog {
                 ]
             })
             .collect();
-        self.device_rows.name = crate::i18n::t("Discovered computers");
+        let scanning = self.s.lan.enabled
+            && (started_scanning
+                || status.scanning.iter().any(|n| {
+                    status.local_networks.contains_key(n) && self.s.lan.networks.contains(n)
+                }));
+        self.device_rows.name = if scanning {
+            crate::i18n::t("Scanning...")
+        } else {
+            crate::i18n::t("Discovered computers")
+        };
         text(
             &p,
             o.x + 21.0,
@@ -3694,8 +3757,6 @@ impl OptionsDialog {
         } else if status.local_busy {
             crate::i18n::t("Helping is paused while local downloads or network limits are active.")
                 .to_owned()
-        } else if self.s.lan.enabled && rows.is_empty() {
-            crate::i18n::t("Looking for computers on the local network…").to_owned()
         } else {
             String::new()
         };
@@ -4002,6 +4063,19 @@ impl OptionsDialog {
     fn sub_dialog(&mut self, ctx: &egui::Context) {
         let Some(sub) = self.sub.take() else { return };
         match sub {
+            Sub::LanSubnetRequired => {
+                let result = crate::dialogs::message(
+                    ctx,
+                    "opt-lan-subnet-required",
+                    crate::i18n::t("LAN cooperation"),
+                    crate::i18n::t(
+                        "Select at least one collaboration subnet, or turn off LAN cooperation.",
+                    ),
+                );
+                if matches!(result, Outcome::Open) {
+                    self.sub = Some(Sub::LanSubnetRequired);
+                }
+            }
             Sub::Login(row, mut site, mut user, mut pass) => {
                 let title = if row.is_some() {
                     crate::i18n::mark("Edit login")
@@ -6052,6 +6126,60 @@ fn snooze_line(ui: &mut Ui, p: &egui::Painter, o: Pos2, until: crate::finish::Un
 mod tests {
 
     #[test]
+    fn enabling_lan_selects_the_only_subnet_once() {
+        let subnet = mdm_lan::Subnet {
+            network: "10.60.0.0".parse().unwrap(),
+            prefix: 16,
+        };
+        let local = [(subnet, vec!["10.60.22.4".parse().unwrap()])].into();
+        let dir = tempfile::tempdir().unwrap();
+        let mut dialog = OptionsDialog::new(&Settings::default(), dir.path(), Vec::new());
+        assert!(!dialog.pick_default_lan_subnet(&local));
+        dialog.s.lan.enabled = true;
+        assert!(!dialog.pick_default_lan_subnet(&Default::default()));
+        assert!(dialog.pick_default_lan_subnet(&local));
+        assert_eq!(dialog.s.lan.networks, [subnet].into());
+        dialog.s.lan.networks.clear();
+        assert!(!dialog.pick_default_lan_subnet(&local));
+        assert!(matches!(dialog.confirm_lan(&local), Outcome::Done(())));
+        assert!(dialog.s.lan.networks.is_empty());
+    }
+
+    #[test]
+    fn confirming_lan_with_multiple_subnets_requires_an_available_choice() {
+        let fast = mdm_lan::Subnet {
+            network: "10.60.0.0".parse().unwrap(),
+            prefix: 16,
+        };
+        let other = mdm_lan::Subnet {
+            network: "10.22.0.0".parse().unwrap(),
+            prefix: 16,
+        };
+        let local = [
+            (fast, vec!["10.60.22.4".parse().unwrap()]),
+            (other, vec!["10.22.2.4".parse().unwrap()]),
+        ]
+        .into();
+        let dir = tempfile::tempdir().unwrap();
+        let mut dialog = OptionsDialog::new(&Settings::default(), dir.path(), Vec::new());
+        assert!(matches!(dialog.confirm_lan(&local), Outcome::Done(())));
+        dialog.s.lan.enabled = true;
+        assert!(matches!(dialog.confirm_lan(&local), Outcome::Open));
+        assert!(dialog.s.lan.networks.is_empty());
+        assert_eq!(dialog.page, REMOTE_PAGE);
+        assert!(matches!(dialog.sub.take(), Some(Sub::LanSubnetRequired)));
+        dialog.s.lan.networks.insert(mdm_lan::Subnet {
+            network: "10.6.0.0".parse().unwrap(),
+            prefix: 16,
+        });
+        assert!(matches!(dialog.confirm_lan(&local), Outcome::Open));
+        dialog.sub = None;
+        dialog.s.lan.networks.insert(fast);
+        assert!(matches!(dialog.confirm_lan(&local), Outcome::Done(())));
+        assert!(dialog.sub.is_none());
+    }
+
+    #[test]
     fn choosing_a_local_subnet_and_blocking_one_device_connection() {
         let fast = mdm_lan::Subnet {
             network: "10.22.0.0".parse().unwrap(),
@@ -6069,7 +6197,7 @@ mod tests {
         let mut fonts = egui::FontDefinitions::default();
         winui::install_fonts(&mut fonts, None);
         ctx.set_fonts(fonts);
-        let mut frame = |events| {
+        let mut frame = |events, scanning| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(430.0, 510.0))),
                 events,
@@ -6092,6 +6220,11 @@ mod tests {
                         )
                     }))
                     .collect(),
+                    scanning: if scanning {
+                        [fast].into()
+                    } else {
+                        Default::default()
+                    },
                     rows: if dialog.s.lan.networks.contains(&fast) {
                         vec![mdm_lan::Row {
                             key: "device@10.22.0.0/16".into(),
@@ -6110,12 +6243,12 @@ mod tests {
                 dialog.lan_lists(ui, Pos2::ZERO, status);
             });
             out.textures_delta.clear();
-            out.shapes
+            (out.shapes, dialog.device_rows.name)
         };
-        frame(Vec::new());
+        frame(Vec::new(), false);
         let mut right_edge_scrollbar = false;
         for _ in 0..5 {
-            right_edge_scrollbar |= frame(Vec::new()).iter().any(|shape| {
+            right_edge_scrollbar |= frame(Vec::new(), false).0.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Rect(bar)
                     if bar.rect.min.x > 385.0 && bar.rect.max.x <= 408.0
                         && bar.rect.min.y >= 133.0 && bar.rect.max.y <= 215.0
@@ -6126,23 +6259,39 @@ mod tests {
             right_edge_scrollbar,
             "the subnet list's scrollbar fills its right edge"
         );
-        let mut click = |pos: Pos2| {
-            frame(vec![egui::Event::PointerMoved(pos)]);
+        let mut click = |pos: Pos2, scanning| {
+            frame(vec![egui::Event::PointerMoved(pos)], scanning);
+            let mut title = "";
             for pressed in [true, false] {
-                frame(vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ]);
+                title = frame(
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    scanning,
+                )
+                .1;
             }
+            title
         };
-        click(pos2(32.0, 167.0)); // Second local subnet, 10.22/16
-        click(pos2(50.0, 279.0)); // The discovered device
-        click(pos2(54.0, 407.0)); // Disable connection
+        assert_eq!(
+            click(pos2(32.0, 167.0), false),
+            crate::i18n::t("Scanning...")
+        );
+        click(pos2(50.0, 279.0), true); // Already discovered, while the scan continues.
+        assert_eq!(
+            click(pos2(54.0, 407.0), true),
+            crate::i18n::t("Scanning...")
+        );
+        assert_eq!(
+            frame(Vec::new(), false).1,
+            crate::i18n::t("Discovered computers")
+        );
         assert_eq!(dialog.s.lan.networks, [fast].into());
         assert_eq!(dialog.s.lan.peers.get("device@10.22.0.0/16"), Some(&false));
     }

@@ -151,11 +151,19 @@ pub struct Row {
     pub busy: bool,
 }
 
+pub type LocalNetworks = BTreeMap<Subnet, Vec<Ipv4Addr>>;
+
+/// Read the computer's current collaboration subnets without starting discovery.
+pub fn local_networks() -> LocalNetworks {
+    discovery::network_addresses(&discovery::interfaces())
+}
+
 #[derive(Default)]
 pub struct Snapshot {
     pub error: String,
     pub rows: Vec<Row>,
-    pub local_networks: BTreeMap<Subnet, Vec<Ipv4Addr>>,
+    pub local_networks: LocalNetworks,
+    pub scanning: BTreeSet<Subnet>,
     pub local_busy: bool,
     pub helping: Option<String>,
 }
@@ -220,7 +228,8 @@ struct Book {
     peers: BTreeMap<String, Peer>,
     decisions: BTreeMap<String, bool>,
     open: BTreeSet<Subnet>,
-    local_networks: BTreeMap<Subnet, Vec<Ipv4Addr>>,
+    local_networks: LocalNetworks,
+    scanning: BTreeSet<Subnet>,
     identity: Option<Arc<Identity>>,
     error: String,
     local_busy: bool,
@@ -287,6 +296,7 @@ impl Lan {
                 book: Mutex::new(Book {
                     decisions: config.peers.clone(),
                     open: config.networks.clone(),
+                    scanning: config.networks.clone(),
                     local_busy,
                     ..Default::default()
                 }),
@@ -301,6 +311,9 @@ impl Lan {
         });
         let mut b = session.book.lock().unwrap();
         if b.open != config.networks {
+            let starting: Vec<_> = config.networks.difference(&b.open).copied().collect();
+            b.scanning.retain(|n| config.networks.contains(n));
+            b.scanning.extend(starting);
             b.open.clone_from(&config.networks);
             b.retain_routes(|r| config.networks.contains(&r.subnet()));
             session.changed.notify_one();
@@ -357,6 +370,7 @@ impl Lan {
         rows.sort_by_key(|r| (r.network, r.prefix, r.address));
         Snapshot {
             local_networks: b.local_networks.clone(),
+            scanning: b.scanning.clone(),
             error: b.error.clone(),
             rows,
             local_busy: b.local_busy,

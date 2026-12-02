@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Semaphore;
 
-use super::{Book, Endpoint, FRESH, Identity, PORT, Peer, Session, Subnet, fingerprint};
+use super::{
+    Book, Endpoint, FRESH, Identity, LocalNetworks, PORT, Peer, Session, Subnet, fingerprint,
+};
 
 const SCAN_TICK: Duration = Duration::from_millis(125);
 const SCAN_BATCH: usize = 64;
@@ -67,7 +69,7 @@ impl Beacon {
 }
 
 #[derive(Clone, Copy)]
-struct Interface {
+pub(super) struct Interface {
     ip: Ipv4Addr,
     mask: u32,
 }
@@ -120,7 +122,7 @@ impl Sweep {
     }
 }
 
-fn interfaces() -> Vec<Interface> {
+pub(super) fn interfaces() -> Vec<Interface> {
     let mut out = Vec::new();
     for nic in NetworkInterface::show().unwrap_or_default() {
         if nic.internal {
@@ -139,6 +141,18 @@ fn interfaces() -> Vec<Interface> {
         }
     }
     out
+}
+
+pub(super) fn network_addresses(nics: &[Interface]) -> LocalNetworks {
+    let mut local = LocalNetworks::new();
+    for n in nics {
+        local.entry(n.subnet()).or_default().push(n.ip);
+    }
+    for ips in local.values_mut() {
+        ips.sort();
+        ips.dedup();
+    }
+    local
 }
 
 fn observe(
@@ -240,7 +254,11 @@ pub(super) async fn run(s: Arc<Session>, dir: PathBuf) {
             pause.tick().await;
             let result = listen(&s, &dir).await;
             if let Err(e) = result {
-                s.book.lock().unwrap().error = e.to_string();
+                {
+                    let mut b = s.book.lock().unwrap();
+                    b.error = e.to_string();
+                    b.scanning.clear();
+                }
                 (s.wake)();
             }
         }
@@ -318,14 +336,7 @@ impl Bindings {
     ) -> Result<()> {
         let (open, known) = {
             let mut b = s.book.lock().unwrap();
-            let mut local = BTreeMap::<_, Vec<_>>::new();
-            for n in nics {
-                local.entry(n.subnet()).or_default().push(n.ip);
-            }
-            for ips in local.values_mut() {
-                ips.sort();
-                ips.dedup();
-            }
+            let local = network_addresses(nics);
             b.retain_routes(|r| {
                 local
                     .get(&r.subnet())
@@ -402,12 +413,16 @@ impl Bindings {
                 }
             }
         }
-        s.book.lock().unwrap().error = errors.join(", ");
+        let mut book = s.book.lock().unwrap();
+        book.error = errors.join(", ");
+        // A newly chosen subnet may still be waiting for the next refresh to bind.
+        book.scanning.retain(|n| !open.contains(n));
+        self.update_scanning(&mut book, Instant::now());
         Ok(())
     }
 
     fn scan(&mut self, s: &Session, beacon: &mut Beacon, port: u16) {
-        let book = s.book.lock().unwrap();
+        let mut book = s.book.lock().unwrap();
         if s.cancel.is_cancelled() {
             return;
         }
@@ -427,6 +442,19 @@ impl Bindings {
             let listener = &mut active[i];
             if let Some(addr) = listener.sweep.next(listener.nic, now) {
                 beacon.send_direct(&listener.sender, Direct::Probe(addr), port);
+            }
+        }
+        self.update_scanning(&mut book, now);
+    }
+
+    fn update_scanning(&self, book: &mut Book, now: Instant) {
+        for listener in self.listeners.values() {
+            book.scanning.remove(&listener.nic.subnet());
+        }
+        for listener in self.listeners.values() {
+            let subnet = listener.nic.subnet();
+            if now >= listener.sweep.again && book.open.contains(&subnet) {
+                book.scanning.insert(subnet);
             }
         }
     }
@@ -906,6 +934,16 @@ mod tests {
             bindings.listeners.keys().copied().collect::<Vec<_>>(),
             [Ipv4Addr::LOCALHOST]
         );
+        assert_eq!(s.book.lock().unwrap().scanning, [nics[0].subnet()].into());
+        // Finish the whole sweep with no peers. Waiting to rescan is not an active scan.
+        bindings
+            .listeners
+            .get_mut(&nics[0].ip)
+            .unwrap()
+            .sweep
+            .cursor = 1 << 16;
+        bindings.scan(&s, &mut beacon, port);
+        assert!(s.book.lock().unwrap().scanning.is_empty());
         tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
             .await
             .unwrap();

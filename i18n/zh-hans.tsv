@@ -997,6 +997,8 @@
 #. remote control page (on a phone): what the ".torrent file" button does (screen readers)
 #, machine
 	Choose a .torrent file	选择 .torrent 文件
+#. Options → Remote
+	Choose a collaboration subnet, usually the fastest local network	选择协作网段，通常是最快的本地局域网
 #. message or event log entry in the main window
 #. title of the file dialog of View → Font → Choose a font file
 #. title of the message when the font picked in View → Font can't be used
@@ -2813,8 +2815,6 @@
 #. where a magnet's peers came from: computers on your own network; {peers} = "3 peers"
 #, machine
 	Local network: {peers}	本地网络：{peers}
-#. Options → Remote
-	Local subnets to share	开放的本机网段
 #. text in the Batch download window; text in a dialog box; text in a download's Properties window
 #. noun: the user name for the server (an input box follows)
 #. noun: the user name and password section
@@ -2840,8 +2840,6 @@
 #. the trailing ... means it is still going on: keep it
 #, machine
 	Looking for a JavaScript runtime on this computer...	正在此计算机上查找 JavaScript 运行时...
-#. LAN cooperation
-	Looking for computers on the local network…	正在查找局域网内已开启协作的机器…
 #. text in the Add torrent window
 #. while a magnet link's file list is fetched, before any peer is found
 #. the trailing ... means it is still going on: keep it
@@ -4352,6 +4350,8 @@
 #. the trailing ... means it is still going on: keep it
 #, machine
 	Saving...	正在保存...
+#. Options → Remote
+	Scanning...	正在扫描中...
 #. tab in the Scheduler window
 #. noun: tab title; when the queue starts and stops
 #, machine
@@ -4380,6 +4380,8 @@
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #, machine
 	Select all downloads	选择所有下载任务
+#. Options → Remote
+	Select at least one collaboration subnet, or turn off LAN cooperation.	请选择至少一个协作网段，或关闭局域网协同下载。
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #, machine
 	Select every download up to this one	选择此项及之前的所有下载任务

@@ -884,6 +884,8 @@
 #. text in remote.rs
 #. remote control page (on a phone): what the ".torrent file" button does (screen readers)
 	Choose a .torrent file	Choose a .torrent file
+#. text in the Options window
+	Choose a collaboration subnet, usually the fastest local network	Choose a collaboration subnet, usually the fastest local network
 #. message or event log entry in the main window
 #. title of the file dialog of View → Font → Choose a font file
 #. title of the message when the font picked in View → Font can't be used
@@ -2298,8 +2300,6 @@
 #. text in the Add torrent window
 #. where a magnet's peers came from: computers on your own network; {peers} = "3 peers"
 	Local network: {peers}	Local network: {peers}
-#. text in the Options window
-	Local subnets to share	Local subnets to share
 #. text in the Batch download window; text in a dialog box; text in a download's Properties window
 #. noun: the user name for the server (an input box follows)
 #. noun: the user name and password section
@@ -2319,8 +2319,6 @@
 #. Video helpers: MDM is asking the JavaScript runtimes on the computer (Node.js, Deno...) for their versions, to see which one yt-dlp can use
 #. the trailing ... means it is still going on: keep it
 	Looking for a JavaScript runtime on this computer...	Looking for a JavaScript runtime on this computer...
-#. text in the Options window
-	Looking for computers on the local network…	Looking for computers on the local network…
 #. text in the Add torrent window
 #. while a magnet link's file list is fetched, before any peer is found
 #. the trailing ... means it is still going on: keep it
@@ -3459,6 +3457,9 @@
 #. a live stream's status: stopped, and what was recorded being made into the video file kept
 #. the trailing ... means it is still going on: keep it
 	Saving...	Saving...
+#. text in the Options window
+#. the trailing ... means it is still going on: keep it
+	Scanning...	Scanning...
 #. tab in the Scheduler window
 #. noun: tab title; when the queue starts and stops
 	Schedule	Schedule
@@ -3480,6 +3481,8 @@
 	Select all	Select all
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Select all downloads	Select all downloads
+#. text in the Options window
+	Select at least one collaboration subnet, or turn off LAN cooperation.	Select at least one collaboration subnet, or turn off LAN cooperation.
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Select every download up to this one	Select every download up to this one
 #. button in playlistdlg.rs; button in the Add torrent window
