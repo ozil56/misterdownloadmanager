@@ -281,15 +281,15 @@ def refresh_readme() -> int:
     for old in README_AVATARS.glob("*.png"):
         if old.name not in keep:
             old.unlink()
-    readme = ROOT / "README.md"
+    readme = ROOT / "README.upstream.md"
     text = readme.read_text("utf-8")
     block = readme_block(people)
     pattern = re.compile(re.escape(README_START) + r".*?" + re.escape(README_END), re.S)
     if not pattern.search(text):
-        log("README.md has no contributors block (README_START ... README_END)")
+        log("README.upstream.md has no contributors block (README_START ... README_END)")
         return 1
     readme.write_text(pattern.sub(lambda _: block, text), "utf-8", newline="\n")
-    print(f"{len(people)} contributors in README.md, avatars in {README_AVATARS.relative_to(ROOT).as_posix()}/")
+    print(f"{len(people)} contributors in README.upstream.md, avatars in {README_AVATARS.relative_to(ROOT).as_posix()}/")
     return 0
 
 

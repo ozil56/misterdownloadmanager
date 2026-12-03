@@ -180,13 +180,13 @@ ${parts.join("\n")}
 `;
 }
 
-// Replace what is between README.md's <!-- name:start --> and <!-- name:end --> markers.
+// Replace a generated block in the preserved upstream README.
 function fill(name, body) {
-  const readme = path.join(root, "README.md");
+  const readme = path.join(root, "README.upstream.md");
   const text = fs.readFileSync(readme, "utf8");
   const start = `<!-- ${name}:start -->`, end = `<!-- ${name}:end -->`;
   const a = text.indexOf(start), b = text.indexOf(end);
-  if (a < 0 || b < a) throw new Error(`README.md has no ${name} markers`);
+  if (a < 0 || b < a) throw new Error(`README.upstream.md has no ${name} markers`);
   fs.writeFileSync(readme, text.slice(0, a) + `${start}\n${body}\n` + text.slice(b));
 }
 
@@ -231,4 +231,4 @@ for (const [mode, t] of Object.entries(THEMES)) {
 }
 languageRow();
 fill("compare", compareTable());
-console.log(`wrote README.md's comparison table, language row and docs/images/{races,bench-time}-{light,dark}.svg (${languages} languages)`);
+console.log(`wrote README.upstream.md's comparison table, language row and docs/images/{races,bench-time}-{light,dark}.svg (${languages} languages)`);
